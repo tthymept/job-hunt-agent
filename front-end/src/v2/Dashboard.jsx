@@ -50,7 +50,9 @@ function loadHiddenColumns() {
 // What each sort compares. null means "no value" (ASAP deadline, no submitted
 // date, …) and always goes last, whichever way the column is sorted, as in Excel.
 const SORT_VALUES = {
-  status: j => STATUS.indexOf(j.status), // pipeline order, not alphabetical
+  // Pipeline order, not alphabetical. Rejected counts as "no value" so it stays at
+  // the bottom in reverse order too, below the applications still in progress.
+  status: j => (j.status === 'Rejected' ? null : STATUS.indexOf(j.status)),
   company: j => j.co || null,
   title: j => j.title || null,
   location: j => (j.loc && j.loc !== '—' ? j.loc : null),
