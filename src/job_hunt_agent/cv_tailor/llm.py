@@ -11,13 +11,17 @@ The one way cv_tailor calls Gemini.
   checked object, not text to pick apart.
 - A rate limit (429) is retried after a wait. An answer that doesn't fit the
   schema is retried once, then the call fails with a clear error.
-
-Step 6 adds a per-run budget and tracing on top of this.
+- Inside a pipeline run (budget_scope), every call counts against the run's
+  Budget, and a call past it raises BudgetExceeded instead of reaching Gemini.
+  MeteredClient does the same for code that calls Gemini directly (the
+  classic tailor agent).
 """
 
 import os
 import time
-from dataclasses import dataclass
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 
 from dotenv import load_dotenv
 from google import genai
@@ -48,19 +52,99 @@ class Usage:
     tokens_out: int = 0
 
 
+class BudgetExceeded(Exception):
+    pass
+
+
+@dataclass
+class Budget:
+    """The most AI calls and tokens one pipeline run may use."""
+    max_calls: int
+    max_tokens: int
+    used: Usage = field(default_factory=Usage)
+
+    def check(self) -> None:
+        if self.used.calls >= self.max_calls:
+            raise BudgetExceeded(f"used all {self.max_calls} AI calls this run allows")
+        if self.used.tokens_in + self.used.tokens_out >= self.max_tokens:
+            raise BudgetExceeded(f"used all {self.max_tokens:,} tokens this run allows")
+
+    def record(self, response) -> None:
+        meta = getattr(response, "usage_metadata", None)
+        self.used.calls += 1
+        self.used.tokens_in += getattr(meta, "prompt_token_count", 0) or 0
+        self.used.tokens_out += getattr(meta, "candidates_token_count", 0) or 0
+
+
+# The budget of the run this thread is working on, if any
+_run_budget: ContextVar[Budget | None] = ContextVar("run_budget", default=None)
+
+
+@contextmanager
+def budget_scope(budget: Budget):
+    """Every Gemini call made inside counts against this budget."""
+    token = _run_budget.set(budget)
+    try:
+        yield budget
+    finally:
+        _run_budget.reset(token)
+
+
+def before_call() -> None:
+    budget = _run_budget.get()
+    if budget:
+        budget.check()
+
+
+def after_call(response) -> None:
+    budget = _run_budget.get()
+    if budget:
+        budget.record(response)
+
+
+class _MeteredModels:
+    def __init__(self, real):
+        self.real = real
+
+    def generate_content(self, **kwargs):
+        before_call()
+        response = self.real.generate_content(**kwargs)
+        after_call(response)
+        return response
+
+    def embed_content(self, **kwargs):
+        before_call()
+        response = self.real.embed_content(**kwargs)
+        after_call(response)
+        return response
+
+
+class MeteredClient:
+    """Wraps a genai client so its calls count against the current run's
+    budget. Outside a run it passes calls straight through."""
+
+    def __init__(self, real):
+        self.real = real
+        self.models = _MeteredModels(real.models)
+
+
 def is_rate_limit(error: Exception) -> bool:
     return getattr(error, "code", None) == 429 or "RESOURCE_EXHAUSTED" in str(error)
 
 
 def generate(model: str, prompt: str, config) -> object:
     """One Gemini call, retried while rate limited."""
+    before_call()
     for wait in RATE_LIMIT_WAITS + [None]:
         try:
-            return client.models.generate_content(model=model, contents=prompt, config=config)
+            response = client.models.generate_content(model=model, contents=prompt, config=config)
         except Exception as e:
             if wait is None or not is_rate_limit(e):
                 raise
             time.sleep(wait)
+            continue
+        after_call(response)
+        return response
 
 
 def call_structured(node: str, prompt: str, schema: type[BaseModel], temperature: float = 0.0):

@@ -159,7 +159,7 @@ Migration numbers are set when each step is built. The rule: a **table** for lis
 | 3 | [Fact bank](steps/03-fact-bank.md) | Grounding, provenance, structured output | Built: run migration 009 |
 | 4 | [Rules per user](steps/04-rules-per-user.md) | Rules as data: prompt text vs check function | Built: run migration 010 |
 | 5 | [JD parser + eligibility gate](steps/05-jd-parser-eligibility.md) | LLM extracts, code decides; content-hash caching | Built: run migration 011 |
-| 6 | [Pipeline skeleton + runs](steps/06-pipeline-skeleton.md) | Orchestration, state, tracing, background runs | Not started |
+| 6 | [Pipeline skeleton + runs](steps/06-pipeline-skeleton.md) | Orchestration, state, tracing, background runs | Built: run migration 012 |
 | 7 | [Evidence mapper agent](steps/07-evidence-mapper.md) | Tool calling, the agent loop, step caps | Not started |
 | 8 | [Planner + change list](steps/08-planner.md) | Planning with a budget, code-validated output | Not started |
 | 9 | [Human review + feedback capture](steps/09-human-review.md) | Human in the loop, capturing signal | Not started |

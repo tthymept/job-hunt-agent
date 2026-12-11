@@ -198,6 +198,30 @@ def test_a_failed_pipeline_counts_as_failed(tmp_path):
     assert aggregate({"acme": scores})["failed"] == 1
 
 
+def test_pipeline_v1_scores_like_current_and_caches_every_call(tmp_path):
+    def answer(contents):
+        if "eligibility check" in contents:  # the JD parser's prompt
+            return json.dumps({
+                "role_title": "Data Intern", "company_type": "bi_analytics", "requirements": [],
+                "years_of_study": [], "relative_years": [], "graduation_from": None, "graduation_to": None,
+                "min_duration_weeks": None, "start_earliest": None, "start_latest": None,
+                "locations": [], "work_mode": "unknown", "work_authorisation": None, "quotes": [],
+            })
+        lines = re.findall(r"^\d+\. (.*)$", contents, re.MULTILINE)
+        return json.dumps([f"{line} in Python" for line in lines])
+
+    case = Case("acme", "Data engineer", MASTER, MASTER)
+    cache = CachedClient(SimpleNamespace(models=FakeModels(answer)), cache_dir=tmp_path)
+    v1, _ = run_case("pipeline_v1", case, cache)
+    current, _ = run_case("current", case, CachedClient(SimpleNamespace(models=FakeModels(answer)), cache_dir=tmp_path))
+    assert "error" not in v1
+    assert v1["changed"] == current["changed"] == 2
+    assert v1["steps"] == ["read_jd:done", "check_fit:done", "write_suggestions:done", "check_rules:done"]
+
+    replayed, _ = run_case("pipeline_v1", case, CachedClient(None, mode="replay", cache_dir=tmp_path))
+    assert replayed["api_calls"] == 0 and replayed["changed"] == 2
+
+
 def test_current_pipeline_puts_rewrites_back_into_the_cv(tmp_path):
     def rewrite_each_line(contents):
         # Like a real rewrite, each new line stays close to the line it came from

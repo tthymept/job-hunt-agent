@@ -1,0 +1,161 @@
+"""
+pipeline.py
+-----------
+The tailoring pipeline, written as a plain-Python state machine:
+
+    state   TailorState (state.py), passed from step to step
+    nodes   functions (state, ctx) -> state, run in order
+    trace   what each step did: status, time, AI calls, tokens, a short note
+    budget  the most AI calls and tokens a run may use (llm.Budget)
+
+A run ends early when a step sets state.stopped_reason: a job the fit check
+blocks (unless the user chose "Tailor anyway"), the budget running out, or an
+error. The runner never talks to the database: the caller passes
+`on_progress` to save the trace as it changes (api.py) or ignores it (evals).
+
+Step 11 rebuilds this with LangGraph. Writing it by hand first shows what such
+a framework actually does: hold state, run nodes, decide what's next, record it.
+"""
+
+import contextlib
+import io
+import time
+from dataclasses import dataclass, field
+from typing import Callable
+
+from job_hunt_agent import tailor_agent
+from job_hunt_agent.cv_tailor.eligibility import check_eligibility
+from job_hunt_agent.cv_tailor.jd_parser import parse_jd
+from job_hunt_agent.cv_tailor.llm import Budget, BudgetExceeded, MeteredClient, budget_scope
+from job_hunt_agent.cv_tailor.rules import CheckContext
+from job_hunt_agent.cv_tailor.state import TailorState
+from job_hunt_agent.cv_tailor.suggestions import tailored_groups
+
+# The most a run may use. The classic tailor agent makes about one call per
+# relevant CV entry plus one or two for embeddings: a 13-entry CV took 16 calls
+# and ~5,000 tokens. The cap is there to stop a runaway loop, not a normal run.
+MAX_LLM_CALLS = 40
+MAX_TOKENS = 150_000
+
+
+@dataclass
+class RunContext:
+    rules: CheckContext
+    budget: Budget = field(default_factory=lambda: Budget(MAX_LLM_CALLS, MAX_TOKENS))
+    # Called with (trace, current node name or None) whenever the trace changes
+    on_progress: Callable[[list[dict], str | None], None] | None = None
+    trace: list[dict] = field(default_factory=list)
+    _entry: dict | None = None  # the trace entry of the step that's running
+
+    def note(self, text: str) -> None:
+        """A short line about what the running step did, for the trace."""
+        if self._entry is not None:
+            self._entry["note"] = text
+
+    def report(self, current: str | None) -> None:
+        if self.on_progress:
+            self.on_progress(self.trace, current)
+
+
+Node = Callable[[TailorState, RunContext], TailorState]
+
+
+# ---------------------------------------------------------------------------
+# THE STEPS
+# ---------------------------------------------------------------------------
+def read_jd(state: TailorState, ctx: RunContext) -> TailorState:
+    if state.jd_profile is not None:
+        ctx.note("Used the saved reading of this description")
+        return state
+    state.jd_profile = parse_jd(state.jd_text, state.job_title, state.employer)
+    state.jd_profile_is_new = True
+    ctx.note(f"{state.jd_profile.company_type}, {len(state.jd_profile.requirements)} requirements")
+    return state
+
+
+def check_fit(state: TailorState, ctx: RunContext) -> TailorState:
+    state.eligibility = check_eligibility(state.jd_profile, state.me)
+    overall = state.eligibility["overall"]
+    if overall == "blocked" and not state.tailor_anyway:
+        state.stopped_reason = "blocked"
+        ctx.note("Blocked: stopped here. Choose Tailor anyway to go on.")
+    else:
+        ctx.note(f"{overall}{' (tailoring anyway)' if overall == 'blocked' else ''}")
+    return state
+
+
+def write_suggestions(state: TailorState, ctx: RunContext) -> TailorState:
+    # The classic agent calls Gemini itself: meter it so its calls count too.
+    # The wrapper holds no state, so installing it once for every run is safe.
+    if not isinstance(tailor_agent.client, MeteredClient):
+        tailor_agent.client = MeteredClient(tailor_agent.client)
+    with contextlib.redirect_stdout(io.StringIO()):  # tailor_cv prints its progress
+        state.tailored = tailor_agent.tailor_cv(state.cv, state.jd_text)
+    entries = [e for s in state.tailored.get("sections", []) for e in s.get("entries", [])]
+    tailored = [e for e in entries if e.get("status") == "tailored"]
+    rewrites = sum(len(e.get("tailored_pairs") or []) for e in tailored)
+    ctx.note(f"{rewrites} rewrites across {len(tailored)} of {len(entries)} CV entries")
+    return state
+
+
+def check_rules(state: TailorState, ctx: RunContext) -> TailorState:
+    state.suggestions = tailored_groups(state.tailored, ctx.rules)
+    lines = [line for group in state.suggestions for line in group["lines"]]
+    hard = sum(any(i["severity"] == "hard" for i in line["issues"]) for line in lines)
+    ctx.note(f"{hard} of {len(lines)} rewrites break a hard rule")
+    return state
+
+
+LABELS = {
+    "read_jd": "Reading the job description",
+    "check_fit": "Checking eligibility",
+    "write_suggestions": "Writing suggestions",
+    "check_rules": "Checking your rules",
+}
+
+# Version 1: the classic tailor agent, inside the new pipeline. Later steps
+# replace nodes here; the runner stays the same.
+PIPELINE_V1: list[Node] = [read_jd, check_fit, write_suggestions, check_rules]
+
+
+# ---------------------------------------------------------------------------
+# THE RUNNER
+# ---------------------------------------------------------------------------
+def initial_trace(nodes: list[Node]) -> list[dict]:
+    return [{"node": n.__name__, "label": LABELS.get(n.__name__, n.__name__), "status": "pending"} for n in nodes]
+
+
+def run_pipeline(state: TailorState, nodes: list[Node], ctx: RunContext) -> TailorState:
+    """Runs the nodes in order, recording each in ctx.trace, until they're all
+    done or one sets state.stopped_reason. Never raises: an error in a step
+    ends the run with stopped_reason "error: ..."."""
+    ctx.trace = initial_trace(nodes)
+    used = ctx.budget.used
+    with budget_scope(ctx.budget):
+        for entry, node in zip(ctx.trace, nodes):
+            if state.stopped_reason:
+                entry["status"] = "skipped"
+                continue
+            entry["status"] = "running"
+            ctx._entry = entry
+            ctx.report(node.__name__)
+            calls, tokens_in, tokens_out = used.calls, used.tokens_in, used.tokens_out
+            started = time.monotonic()
+            try:
+                state = node(state, ctx)
+                entry["status"] = "done"
+            except BudgetExceeded as e:
+                state.stopped_reason = f"budget: {e}"
+                entry["status"] = "stopped"
+                entry["note"] = f"Stopped: {e}"
+            except Exception as e:
+                state.stopped_reason = f"error: {type(e).__name__}: {e}"
+                entry["status"] = "failed"
+                entry["note"] = f"{type(e).__name__}: {e}"[:300]
+            entry["seconds"] = round(time.monotonic() - started, 2)
+            entry["llmCalls"] = used.calls - calls
+            entry["tokensIn"] = used.tokens_in - tokens_in
+            entry["tokensOut"] = used.tokens_out - tokens_out
+            ctx._entry = None
+            ctx.report(None)
+    return state

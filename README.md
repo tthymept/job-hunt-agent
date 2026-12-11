@@ -177,6 +177,7 @@ uv run python -m evals.run       # run every pipeline, write evals/results/summa
 | Facts | `GET/POST /api/facts`, `POST /api/facts/seed`, `POST /api/facts/confirm`, `PATCH/DELETE /api/facts/{id}` |
 | CV rules | `GET/POST /api/rules`, `PATCH/DELETE /api/rules/{id}`, `POST /api/rules/check` |
 | Fit check | `GET /api/tracker/{id}/fit`, `GET/PUT /api/me/eligibility` |
+| Tailoring runs | `POST/GET /api/tracker/{id}/tailor-run` |
 | Interests | `GET/POST /api/interests`, `PATCH/DELETE /api/interests/{id}` |
 | Other | `GET /api/health`, `GET /api/me` |
 

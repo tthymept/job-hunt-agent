@@ -711,3 +711,21 @@ th.c-move .th-sort:hover{background:var(--hover);}
   .interest-actions{width:100%;}
   .interest-actions .btn{flex:1;}
 }
+/* New tailoring: the run's steps, progress and trace */
+.run-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:-4px 0 12px;}
+.run-actions .fit-note{margin:0;}
+.run-steps{list-style:none;margin:0 0 12px;padding:0;}
+.run-step{display:flex;align-items:center;gap:8px;font-size:13px;padding:3px 0;color:var(--sub);}
+.run-step.done,.run-step.running{color:var(--text);}
+.run-step.skipped,.run-step.pending{color:var(--muted);}
+.run-mark{width:16px;text-align:center;font-weight:700;}
+.run-step.done .run-mark{color:var(--ok);}
+.run-step.failed .run-mark,.run-step.stopped .run-mark{color:var(--danger);}
+.run-step.running .run-mark{display:inline-block;animation:run-spin 1s linear infinite;}
+@keyframes run-spin{to{transform:rotate(360deg);}}
+.run-time{margin-left:auto;font-size:12px;color:var(--muted);}
+.run-stopped{font-size:13px;color:var(--danger);margin:0 0 12px;}
+.run-trace{margin-top:14px;font-size:12.5px;}
+.run-trace summary{cursor:pointer;color:var(--sub);font-weight:500;padding:6px 0;}
+.run-trace table{width:100%;border-collapse:collapse;margin-top:6px;}
+.run-trace th,.run-trace td{text-align:left;padding:4px 6px;border-bottom:1px solid var(--border);vertical-align:top;}

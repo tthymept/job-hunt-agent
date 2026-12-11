@@ -10,6 +10,7 @@ are scored the same way.
     current        today's tailor_agent.py
     single_prompt  one Gemini call with the whole CV, the JD and the rules: the
                    baseline every multi-step pipeline has to beat
+    pipeline_v1    the step-by-step pipeline (step 6), with today's writer inside
 """
 
 import contextlib
@@ -22,6 +23,10 @@ from pydantic import BaseModel
 
 from evals.cases import Case
 from job_hunt_agent import tailor_agent
+from job_hunt_agent.cv_tailor import llm
+from job_hunt_agent.cv_tailor.pipeline import PIPELINE_V1, RunContext, run_pipeline
+from job_hunt_agent.cv_tailor.rules import CheckContext
+from job_hunt_agent.cv_tailor.state import TailorState
 
 PROMPTS_DIR = Path(__file__).parent / "prompts"
 
@@ -95,11 +100,30 @@ def run_single_prompt(case: Case, client) -> tuple[dict, dict]:
     return cv.model_dump(), {}
 
 
+def run_pipeline_v1(case: Case, client) -> tuple[dict, dict]:
+    """The step-by-step pipeline (cv_tailor/pipeline.py), with every Gemini call
+    going through the eval cache. It uses the same writer as `current`, so the
+    two should score the same: this checks the plumbing, not the writing."""
+    old = tailor_agent.client, tailor_agent._embedding_cache, llm.client
+    tailor_agent.client, tailor_agent._embedding_cache, llm.client = client, {}, client
+    try:
+        ctx = RunContext(rules=CheckContext())
+        state = TailorState(run_id="eval", tracking_id=0, cv=case.master_cv, jd_text=case.jd, tailor_anyway=True)
+        state = run_pipeline(state, PIPELINE_V1, ctx)
+    finally:
+        tailor_agent.client, tailor_agent._embedding_cache, llm.client = old
+    if state.stopped_reason:
+        raise RuntimeError(state.stopped_reason)
+    cv, _ = tailor_agent.apply_rewrites(state.tailored)
+    return cv, {"steps": [f"{e['node']}:{e['status']}" for e in ctx.trace]}
+
+
 PIPELINES = {
     "your_final": run_your_final,
     "no_change": run_no_change,
     "current": run_current,
     "single_prompt": run_single_prompt,
+    "pipeline_v1": run_pipeline_v1,
 }
 # Free to run, so they're always included in the summary for reference
 REFERENCE_PIPELINES = ("your_final", "no_change")

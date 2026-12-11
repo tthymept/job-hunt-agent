@@ -49,7 +49,11 @@ def _jsonable(obj):
     if isinstance(obj, bytes):
         return hashlib.sha256(obj).hexdigest()
     if isinstance(obj, BaseModel):
-        return obj.model_dump(mode="json", exclude_none=True)
+        try:
+            return obj.model_dump(mode="json", exclude_none=True)
+        except Exception:
+            # e.g. a config holding a Pydantic class as its response_schema
+            return repr(obj)
     return repr(obj)
 
 

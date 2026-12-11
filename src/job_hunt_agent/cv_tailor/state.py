@@ -1,0 +1,32 @@
+"""
+state.py
+--------
+TailorState: everything one tailoring run knows. It's passed from step to step
+in pipeline.py: each step reads what it needs and fills in its own part.
+Later steps add their fields here (evidence, plan, ...).
+"""
+
+from pydantic import BaseModel
+
+from job_hunt_agent.cv_tailor.jd_parser import JDProfile
+
+
+class TailorState(BaseModel):
+    run_id: str
+    tracking_id: int
+    cv: dict                                # the master CV (sections -> entries -> bullets)
+    jd_text: str
+    job_title: str = ""
+    employer: str = ""
+    me: dict = {}                           # the About me details, for the fit check
+    tailor_anyway: bool = False             # the user chose to go on past a blocked fit check
+
+    # Filled in by the steps
+    jd_profile: JDProfile | None = None     # read_jd (or a saved reading passed in)
+    jd_profile_is_new: bool = False         # read in this run, so it should be saved
+    eligibility: dict | None = None         # check_fit
+    tailored: dict | None = None            # write_suggestions: the tailor agent's output
+    suggestions: list[dict] | None = None   # check_rules: what the drawer shows
+
+    # Set by a step to end the run early: "blocked", "budget: ...", or "error: ..."
+    stopped_reason: str | None = None

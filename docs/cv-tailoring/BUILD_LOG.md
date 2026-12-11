@@ -415,3 +415,57 @@ Final run: 16 facts, 0 dropped, about 2,700 tokens. Every fact read correctly.
 **Assumption to know**: "Year of study" compares with the year you entered **now**, not the year you'll be in during the internship. Update it on About me when you move up a year.
 
 **Next**: Step 6, the pipeline skeleton: tailoring runs in the background, with live progress steps in the drawer.
+
+---
+
+## Step 6: Pipeline skeleton + runs (11 Dec 2026)
+
+**Status**: built and tested, not yet tried in the browser. To use it: run `migrations/012_tailor_run.sql` in Supabase, then open a job's **CV** tab → **New** → **Tailor my CV**.
+
+**What we built**
+- **The engine** (`cv_tailor/pipeline.py`): a plain-Python state machine.
+  - **State** (`cv_tailor/state.py`): one `TailorState` object passed from step to step. Each step fills in its own part.
+  - **Nodes**: plain functions `(state, ctx) -> state`, run in order. Version 1 is `read_jd → check_fit → write_suggestions → check_rules`: today's tailor agent, now inside the engine. Later steps swap nodes; the runner stays the same.
+  - **Trace**: each step records its status, seconds, AI calls, tokens and a one-line note.
+  - **Stopping early**: a step sets `stopped_reason` and the rest are skipped. A blocked job stops after `check_fit` unless you chose **Tailor anyway**; an error in a step ends the run instead of crashing it.
+  - The runner never touches the database. It calls `on_progress` when the trace changes, so the API saves it and the evals ignore it.
+- **Budget** (`cv_tailor/llm.py`): a run may make at most 40 AI calls and use 150,000 tokens. Every Gemini call inside a run counts, and the one that would go past the limit is refused before it reaches Gemini. `MeteredClient` wraps the old tailor agent's own Gemini client, so its calls count too.
+- **Background runs** (`api.py`): `POST /api/tracker/{id}/tailor-run` saves a queued run and answers straight away; the run happens in the background and saves its progress to `user_job_tracking.tailor_run` after every step. `GET` returns it, and the drawer polls every 2 s. A job can't run twice at once, and a run still "running" after 10 minutes shows as interrupted (e.g. Render restarted).
+- **Drawer**: a **New / Classic** switch on the CV tab (remembered per browser). New shows each step live (○ pending, ⟳ running, ✓ done, ■ stopped, ✕ failed, – skipped) with its time, then the suggestions, then a **How this was made** table. Classic is the old Generate button, unchanged.
+- **Evals**: a `pipeline_v1` pipeline runs the engine with every call going through the eval cache.
+
+**Tried for real** (`examples/` September CV + sample JD, no database): 4 steps, all done.
+
+| Step | Time | AI calls | Tokens | Note |
+| --- | --- | --- | --- | --- |
+| Reading the job description | 1.6 s | 1 | 843 | bi_analytics, 4 requirements |
+| Checking eligibility | 0.0 s | 0 | 0 | eligible |
+| Writing suggestions | 12.9 s | 15 | 4,424 | 21 rewrites across 13 of 13 CV entries |
+| Checking your rules | 0.0 s | 0 | 0 | 10 of 21 rewrites break a hard rule |
+
+**Files changed**
+- `migrations/012_tailor_run.sql` (new): `user_job_tracking.tailor_run`
+- `src/job_hunt_agent/cv_tailor/pipeline.py`, `state.py`, `suggestions.py` (new). `suggestions.py` is the drawer's suggestion builder, moved out of `api.py` so the pipeline can use it.
+- `src/job_hunt_agent/cv_tailor/llm.py`: `Budget`, `budget_scope`, `MeteredClient`
+- `src/job_hunt_agent/api.py`: the run endpoints and `execute_run`; the fit check's JD reading is split into small helpers the runs share
+- `front-end/src/v2/TailorRun.jsx`, `Suggestions.jsx` (new; `Suggestions.jsx` holds the suggestion list, copy buttons and rule badges, moved out of `Drawer.jsx`), `Drawer.jsx` (New / Classic), `v2.css`
+- `evals/pipelines.py` (`pipeline_v1`), `evals/llm_cache.py` (cache keys for configs holding a schema class)
+- `tests/test_pipeline.py` (new, 15 tests), `tests/test_evals.py` (`pipeline_v1` scores like `current`)
+
+**What I learned**
+- **An orchestrator is small.** State, a list of functions, a loop, a trace, and a rule for stopping: about 60 lines. Frameworks add more (branches, pausing for a human, resuming after a crash), which is what step 11 compares.
+- **Tracing is what makes an AI pipeline debuggable.** The first real run showed at a glance that writing takes 13 of the 15 seconds and 15 of the 16 calls.
+- **Budgets belong in the call path, not in each step.** Counting inside the one function every Gemini call goes through (and a wrapper for the old agent) means no step can forget to count.
+- **Long work in a web app = start, return an ID, poll.** The request ends at once; the work saves its own progress.
+- **Tests should copy what the real thing does.** One test failed because the fake database kept a live reference to the run instead of a snapshot of it, as the real database would.
+
+**Changed from the plan**
+- The cap is 40 calls (not 25): the classic agent took 16 on a 13-entry CV, and a bigger CV would get close to 25.
+- Runs are saved in a `tailor_run` column (latest run only), not a `tailoring_runs` table (the fewer-tables revision). Endpoints are per job (`/api/tracker/{id}/tailor-run`) rather than per run ID.
+- The run saves its trace and result, not the whole state (the CV is already in `users`).
+- A stale run is detected when it's read, rather than by a cleanup job on startup.
+
+**Not done yet**
+- Not tried in the browser: it needs migration 012 in Supabase first.
+
+**Next**: Step 7, the evidence mapper, the first real agent: for each requirement in the JD, it searches your confirmed facts with tool calls and shows a ✓ / ~ / ✗ requirements match.

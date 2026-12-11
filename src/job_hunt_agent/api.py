@@ -24,15 +24,16 @@ from google.genai import types
 from pydantic import BaseModel
 from supabase import create_client, Client
 from job_hunt_agent.extract_agent import extract_cv_structure
-from job_hunt_agent.tailor_agent import apply_rewrites, tailor_cv
+from job_hunt_agent.tailor_agent import tailor_cv
 from job_hunt_agent.cv_tailor.default_rules import COMPANY_TYPES, DEFAULTS_BY_KEY, check_params, is_edited, missing_defaults
 from job_hunt_agent.cv_tailor.eligibility import check_eligibility, clean_profile
 from job_hunt_agent.cv_tailor.facts import find_facts
 from job_hunt_agent.cv_tailor.jd_parser import JDProfile, description_hash, parse_jd
 from job_hunt_agent.cv_tailor.jd_parser import model_name as jd_model_name
-from job_hunt_agent.cv_tailor.rules import (
-    NOT_CHECKABLE_YET, CheckContext, Violation, check_bullet, check_cv, context_from_rules, section_kind,
-)
+from job_hunt_agent.cv_tailor.pipeline import PIPELINE_V1, RunContext, initial_trace, run_pipeline
+from job_hunt_agent.cv_tailor.state import TailorState
+from job_hunt_agent.cv_tailor.rules import NOT_CHECKABLE_YET, CheckContext, check_bullet, context_from_rules
+from job_hunt_agent.cv_tailor.suggestions import issue_payload, tailored_groups
 import psycopg2
 import pycountry
 from job_hunt_agent.jobs_manager import add_interest, backfill_new_pair
@@ -1321,62 +1322,6 @@ RESUME_BUCKET = "resumes"
 MAX_CV_BYTES = 10 * 1024 * 1024
 
 
-def issue_payload(v: Violation) -> dict:
-    return {"ruleId": v.rule_id, "severity": v.severity, "message": v.message}
-
-
-def rewrite_issues(tailored: dict, ctx: CheckContext | None = None) -> dict[tuple[int, int, int], list[dict]]:
-    """Checks the CV as it would read with every paired rewrite in place, and
-    returns the rule problems on each rewritten bullet, keyed by its position.
-    Rules that compare bullets count too, e.g. a rewrite opening with a verb
-    that another bullet already opens with."""
-    cv, rewritten = apply_rewrites(tailored)
-    issues = {}
-    for v in check_cv(cv, ctx):
-        if v.location in rewritten:
-            issues.setdefault(v.location, []).append(issue_payload(v))
-    return issues
-
-
-def tailored_groups(tailored: dict, ctx: CheckContext | None = None) -> list[dict]:
-    """Turns the tailor agent's sections -> entries output into
-    [{label, lines: [{text, original, issues}]}] groups for the drawer: one group
-    per CV entry that was tailored. `original` is the CV line a rewrite came
-    from, or None for results saved before rewrites were paired with their
-    lines. `issues` are the rule problems found in the rewrite (cv_tailor/rules.py),
-    under the user's rules (ctx; the defaults if None)."""
-    issues_at = rewrite_issues(tailored, ctx)
-    groups = []
-    for si, section in enumerate(tailored.get("sections", [])):
-        kind = section_kind(section.get("title"))
-        for ei, entry in enumerate(section.get("entries", [])):
-            bullets = entry.get("bullets") or []
-            pairs = entry.get("tailored_pairs")
-            if pairs:
-                lines = [
-                    {"text": p["rewritten"], "original": p.get("original")}
-                    for p in pairs
-                    if p.get("rewritten")
-                ]
-            else:
-                text = entry.get("tailored_bullets") or ""
-                lines = [re.sub(r"^\s*[-•*]\s*", "", line).strip() for line in text.splitlines()]
-                lines = [{"text": line, "original": None} for line in lines if line]
-            if not lines:
-                continue
-            for line in lines:
-                if line["original"] in bullets:
-                    line["issues"] = issues_at.get((si, ei, bullets.index(line["original"])), [])
-                else:
-                    # No place in the CV to put it: check the line on its own
-                    line["issues"] = [issue_payload(v) for v in check_bullet(line["text"], kind, ctx)]
-            heading = (entry.get("heading") or "").strip()
-            sub = entry.get("subheading")
-            label = f"{heading} — {sub}" if sub else heading
-            groups.append({"label": label or section.get("title", ""), "lines": lines})
-    return groups
-
-
 def cv_payload(uid: int) -> dict:
     res = (
         supabase.table("users")
@@ -1850,25 +1795,44 @@ def save_eligibility(body: dict):
     return {"profile": profile}
 
 
+def job_text(row: dict) -> tuple[str, str, str]:
+    """(description, title, employer) of a tracked job, with the user's edits applied."""
+    merged = {**(row.get("jobs") or {}), **(row.get("overrides") or {})}
+    return (
+        (merged.get("job_description") or "").strip(),
+        merged.get("job_title") or "",
+        merged.get("employer_name") or "",
+    )
+
+
+def saved_jd_profile(row: dict, description: str) -> JDProfile | None:
+    """The saved reading of the description, if it was read from this exact text."""
+    saved = row.get("jd_profile") or {}
+    if saved.get("descHash") != description_hash(description):
+        return None
+    return JDProfile.model_validate(saved["profile"])
+
+
+def save_jd_profile(uid: int, tracking_id: int, description: str, profile: JDProfile) -> None:
+    supabase.table("user_job_tracking").update({"jd_profile": {
+        "descHash": description_hash(description),
+        "model": jd_model_name(),
+        "parsedAt": datetime.now(timezone.utc).isoformat(),
+        "profile": profile.model_dump(),
+    }}).eq("tracking_id", tracking_id).eq("user_id", uid).execute()
+
+
 def jd_profile_for(uid: int, row: dict) -> JDProfile | None:
     """The tracked job's description read into fields: the saved one if the
     description hasn't changed since, otherwise read now (one LLM call) and
     saved. None when the job has no description."""
-    merged = {**(row.get("jobs") or {}), **(row.get("overrides") or {})}
-    description = (merged.get("job_description") or "").strip()
+    description, title, employer = job_text(row)
     if not description:
         return None
-    desc_hash = description_hash(description)
-    saved = row.get("jd_profile") or {}
-    if saved.get("descHash") == desc_hash:
-        return JDProfile.model_validate(saved["profile"])
-    profile = parse_jd(description, merged.get("job_title") or "", merged.get("employer_name") or "")
-    supabase.table("user_job_tracking").update({"jd_profile": {
-        "descHash": desc_hash,
-        "model": jd_model_name(),
-        "parsedAt": datetime.now(timezone.utc).isoformat(),
-        "profile": profile.model_dump(),
-    }}).eq("tracking_id", row["tracking_id"]).eq("user_id", uid).execute()
+    profile = saved_jd_profile(row, description)
+    if profile is None:
+        profile = parse_jd(description, title, employer)
+        save_jd_profile(uid, row["tracking_id"], description, profile)
     return profile
 
 
@@ -1903,6 +1867,132 @@ def job_fit(tracking_id: int, request: Request):
         "requirements": len(profile.requirements),
         **check_eligibility(profile, load_eligibility(uid)),
     }
+
+
+# ---------- Tailoring runs ----------
+# The tailoring pipeline (cv_tailor/pipeline.py) runs in the background. Its
+# progress and result are saved in user_job_tracking.tailor_run, which the
+# drawer polls. Only the latest run of each job is kept.
+
+# A run still "running" after this long was cut off (e.g. the server restarted)
+RUN_STALE_MINUTES = 10
+
+
+def load_run_row(uid: int, tracking_id: int) -> dict:
+    rows = (
+        supabase.table("user_job_tracking")
+        .select("tracking_id, tailor_run, jd_profile, overrides, jobs(job_title, employer_name, job_description)")
+        .eq("tracking_id", tracking_id)
+        .eq("user_id", uid)
+        .execute()
+        .data
+    )
+    if not rows:
+        raise HTTPException(status_code=404, detail="Tracked job not found.")
+    return rows[0]
+
+
+def save_run(uid: int, tracking_id: int, run: dict) -> None:
+    supabase.table("user_job_tracking").update({"tailor_run": run}).eq("tracking_id", tracking_id).eq("user_id", uid).execute()
+
+
+def run_view(run: dict | None, now: datetime) -> dict | None:
+    """The run as the drawer should see it: one left "running" for too long
+    was cut off, so it shows as failed."""
+    if not run or run["status"] not in ("queued", "running"):
+        return run
+    started = datetime.fromisoformat(run["startedAt"])
+    if now - started < timedelta(minutes=RUN_STALE_MINUTES):
+        return run
+    return {**run, "status": "failed", "currentNode": None,
+            "stoppedReason": "interrupted: the run stopped before finishing (the server may have restarted)"}
+
+
+def execute_run(uid: int, tracking_id: int, run: dict) -> None:
+    """Runs the pipeline for one tracked job and saves its progress as it goes.
+    Called in the background, so it never raises: a failure is saved on the run."""
+    try:
+        row = load_run_row(uid, tracking_id)
+        description, title, employer = job_text(row)
+        user_rows = supabase.table("users").select("cv_structure, eligibility_profile").eq("user_id", uid).execute().data
+        user = user_rows[0] if user_rows else {}
+        state = TailorState(
+            run_id=run["runId"], tracking_id=tracking_id, cv=user.get("cv_structure") or {},
+            jd_text=description, job_title=title, employer=employer,
+            me=user.get("eligibility_profile") or {}, tailor_anyway=run["tailorAnyway"],
+            jd_profile=saved_jd_profile(row, description),
+        )
+
+        def progress(trace: list[dict], current: str | None) -> None:
+            run.update(status="running", nodes=trace, currentNode=current)
+            save_run(uid, tracking_id, run)
+
+        ctx = RunContext(rules=rule_context(uid), on_progress=progress)
+        state = run_pipeline(state, PIPELINE_V1, ctx)
+        if state.jd_profile_is_new:
+            save_jd_profile(uid, tracking_id, description, state.jd_profile)
+
+        reason = state.stopped_reason
+        used = ctx.budget.used
+        run.update(
+            status="done" if not reason else "failed" if reason.startswith("error") else "stopped",
+            stoppedReason=reason,
+            currentNode=None,
+            nodes=ctx.trace,
+            usage={"llmCalls": used.calls, "tokensIn": used.tokens_in, "tokensOut": used.tokens_out},
+            result={"suggestions": state.suggestions, "eligibility": state.eligibility},
+        )
+    except Exception as e:
+        print(f"Tailoring run {run['runId']} failed: {e}")
+        run.update(status="failed", currentNode=None, stoppedReason=f"error: {type(e).__name__}: {e}")
+    run["finishedAt"] = datetime.now(timezone.utc).isoformat()
+    save_run(uid, tracking_id, run)
+
+
+class StartRunBody(BaseModel):
+    tailorAnyway: bool = False
+
+
+@app.post("/api/tracker/{tracking_id}/tailor-run")
+def start_tailor_run(tracking_id: int, body: StartRunBody, background_tasks: BackgroundTasks):
+    """Starts a tailoring run in the background and answers straight away; the
+    drawer then polls GET .../tailor-run for its progress."""
+    uid = get_current_user_id()
+    row = load_run_row(uid, tracking_id)
+    now = datetime.now(timezone.utc)
+    current = run_view(row.get("tailor_run"), now)
+    if current and current["status"] in ("queued", "running"):
+        raise HTTPException(status_code=409, detail="This job is already being tailored.")
+    user_rows = supabase.table("users").select("cv_structure").eq("user_id", uid).execute().data
+    if not (user_rows and user_rows[0].get("cv_structure")):
+        raise HTTPException(status_code=400, detail="Upload your CV on the My CV page first.")
+    if not job_text(row)[0]:
+        raise HTTPException(status_code=400, detail="This job has no description to tailor against. Use Edit job to add one.")
+
+    run = {
+        "runId": uuid.uuid4().hex,
+        "status": "queued",
+        "tailorAnyway": body.tailorAnyway,
+        "startedAt": now.isoformat(),
+        "finishedAt": None,
+        "currentNode": None,
+        "nodes": initial_trace(PIPELINE_V1),
+        "stoppedReason": None,
+        "usage": None,
+        "result": None,
+    }
+    save_run(uid, tracking_id, run)
+    background_tasks.add_task(execute_run, uid, tracking_id, run)
+    return {"run": run}
+
+
+@app.get("/api/tracker/{tracking_id}/tailor-run")
+def get_tailor_run(tracking_id: int, request: Request):
+    # The result is the owner's tailored CV: nothing for a guest
+    if is_guest(request):
+        return {"locked": True}
+    row = load_run_row(get_current_user_id(), tracking_id)
+    return {"run": run_view(row.get("tailor_run"), datetime.now(timezone.utc))}
 
 
 # ---------- Search interests ----------

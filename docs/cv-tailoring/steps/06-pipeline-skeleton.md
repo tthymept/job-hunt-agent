@@ -1,6 +1,6 @@
 # Step 6: Pipeline skeleton + runs
 
-**Phase:** The pipeline · **Depends on:** step 5 · **Status:** Not started
+**Phase:** The pipeline · **Depends on:** step 5 · **Status:** Built (11 Dec 2026). Run migration 012. See the [build log](../BUILD_LOG.md#step-6-pipeline-skeleton--runs-11-dec-2026)
 
 ## Goal
 
