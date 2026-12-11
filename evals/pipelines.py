@@ -11,9 +11,12 @@ are scored the same way.
     single_prompt  one Gemini call with the whole CV, the JD and the rules: the
                    baseline every multi-step pipeline has to beat
     pipeline_v1    the step-by-step pipeline (step 6), with today's writer inside
+    pipeline_v2    + the evidence mapper agent (step 7)
+    pipeline_v2_retrieval   the same, with plain retrieval instead of the agent
 """
 
 import contextlib
+import copy
 import io
 import json
 from pathlib import Path
@@ -24,7 +27,9 @@ from pydantic import BaseModel
 from evals.cases import Case
 from job_hunt_agent import tailor_agent
 from job_hunt_agent.cv_tailor import llm
-from job_hunt_agent.cv_tailor.pipeline import PIPELINE_V1, RunContext, run_pipeline
+from job_hunt_agent.cv_tailor.embeddings import embed_texts
+from job_hunt_agent.cv_tailor.evidence import fit_score, map_with_retrieval, requirements_to_map
+from job_hunt_agent.cv_tailor.pipeline import PIPELINE_V1, PIPELINE_V2, RunContext, run_pipeline
 from job_hunt_agent.cv_tailor.rules import CheckContext
 from job_hunt_agent.cv_tailor.state import TailorState
 
@@ -100,22 +105,55 @@ def run_single_prompt(case: Case, client) -> tuple[dict, dict]:
     return cv.model_dump(), {}
 
 
-def run_pipeline_v1(case: Case, client) -> tuple[dict, dict]:
-    """The step-by-step pipeline (cv_tailor/pipeline.py), with every Gemini call
-    going through the eval cache. It uses the same writer as `current`, so the
-    two should score the same: this checks the plumbing, not the writing."""
+def run_engine(case: Case, client, nodes) -> tuple[dict, dict]:
+    """Runs the step-by-step pipeline (cv_tailor/pipeline.py) with these nodes,
+    every Gemini call going through the eval cache."""
     old = tailor_agent.client, tailor_agent._embedding_cache, llm.client
     tailor_agent.client, tailor_agent._embedding_cache, llm.client = client, {}, client
     try:
         ctx = RunContext(rules=CheckContext())
-        state = TailorState(run_id="eval", tracking_id=0, cv=case.master_cv, jd_text=case.jd, tailor_anyway=True)
-        state = run_pipeline(state, PIPELINE_V1, ctx)
+        state = TailorState(run_id="eval", tracking_id=0, cv=case.master_cv, jd_text=case.jd,
+                            tailor_anyway=True, facts=copy.deepcopy(case.facts))
+        state = run_pipeline(state, nodes, ctx)
     finally:
         tailor_agent.client, tailor_agent._embedding_cache, llm.client = old
     if state.stopped_reason:
         raise RuntimeError(state.stopped_reason)
     cv, _ = tailor_agent.apply_rewrites(state.tailored)
-    return cv, {"steps": [f"{e['node']}:{e['status']}" for e in ctx.trace]}
+    notes = {"steps": [f"{e['node']}:{e['status']}" for e in ctx.trace]}
+    if state.evidence:
+        notes["evidence_coverage"] = sum(e["strength"] != "gap" for e in state.evidence) / len(state.evidence)
+        notes["evidence_tool_calls"] = sum(len(e.get("tools", [])) for e in ctx.trace)
+    return cv, notes
+
+
+def run_pipeline_v1(case: Case, client) -> tuple[dict, dict]:
+    """Step 6: the classic writer inside the pipeline. It should score the same
+    as `current`: this checks the plumbing, not the writing."""
+    return run_engine(case, client, PIPELINE_V1)
+
+
+def run_pipeline_v2(case: Case, client) -> tuple[dict, dict]:
+    """Step 7: adds the evidence mapper agent (the writer doesn't use its
+    evidence yet, so the CV scores match v1; compare evidence coverage and cost)."""
+    return run_engine(case, client, PIPELINE_V2)
+
+
+def map_evidence_retrieval(state: TailorState, ctx: RunContext) -> TailorState:
+    """map_evidence without the agent: the nearest facts by similarity alone."""
+    requirements = requirements_to_map(state.jd_profile)
+    missing = [f for f in state.facts if not f.get("embedding")]
+    for fact, vector in zip(missing, embed_texts([f["text"] for f in missing]) if missing else []):
+        fact["embedding"] = vector
+    state.evidence = map_with_retrieval(requirements, state.facts)
+    state.fit = fit_score(state.evidence)
+    return state
+
+
+def run_pipeline_v2_retrieval(case: Case, client) -> tuple[dict, dict]:
+    """Step 7's comparison: v2 with the agent swapped for plain retrieval."""
+    nodes = [n if n.__name__ != "map_evidence" else map_evidence_retrieval for n in PIPELINE_V2]
+    return run_engine(case, client, nodes)
 
 
 PIPELINES = {
@@ -124,6 +162,8 @@ PIPELINES = {
     "current": run_current,
     "single_prompt": run_single_prompt,
     "pipeline_v1": run_pipeline_v1,
+    "pipeline_v2": run_pipeline_v2,
+    "pipeline_v2_retrieval": run_pipeline_v2_retrieval,
 }
 # Free to run, so they're always included in the summary for reference
 REFERENCE_PIPELINES = ("your_final", "no_change")

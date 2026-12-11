@@ -485,3 +485,59 @@ Final run: 16 facts, 0 dropped, about 2,700 tokens. Every fact read correctly.
 - Retrying solves **per-minute** limits, not **daily** ones. So after a bounded number of waits, stop and say so plainly.
 - Limiting how many runs happen at once is the cheapest way to stay under a rate limit.
 - The real fix is fewer calls: steps 8 and 10 replace "one call per CV entry" with about one call for the whole CV.
+
+---
+
+## Step 7: Evidence mapper, first agent (11 Dec 2026)
+
+**Status**: built and tested, not yet tried in the browser. To use it: run `migrations/013_fact_embedding.sql`, have some **confirmed facts** (My CV → Facts), then run **Tailor my CV** (New) on a job.
+
+**What we built**
+- **The evidence mapper** (`cv_tailor/evidence.py`): for each skill, experience or education requirement in the JD, it finds the confirmed fact that proves it (**strong**), something close (**partial**), or says honestly that nothing does (**gap**, with a cover-letter hint: the closest honest equivalent).
+- **It's an agent**, the first in the pipeline. The loop is written out by hand:
+  1. The model gets the requirements and two tools.
+  2. It answers with **tool calls**; our code runs them and sends the results back.
+  3. That repeats until it says DONE (at most 6 rounds).
+  4. One more call, without tools, turns what was found into a schema-checked answer.
+  5. **Code checks the answer**: a fact ID the user doesn't have (or hasn't confirmed) is dropped; a strong/partial with no valid fact left becomes a gap; a gap cites nothing.
+- **The two tools** (read-only, only your confirmed facts; any other tool name is refused):
+  - `search_facts(query, k)`: the facts closest in meaning, using embeddings (`cv_tailor/embeddings.py`, `gemini-embedding-001`, 768 numbers per text). All searches in one turn share one embedding call.
+  - `get_fact(fact_id)`: one fact in full.
+- **Embeddings are stored** on each fact (`fact_bank.embedding`). A fact without one (new, or text just edited) gets one in the next run, which saves it.
+- **Fit score** (code): must-haves count double; strong = 1, partial = ½, gap = 0. Tier A from 75%, B from 50%, else C.
+- **New pipeline step** "Matching your facts", between the fit check and the writer: `read_jd → check_fit → map_evidence → write_suggestions → check_rules`. The writer doesn't use the evidence yet (step 8's planner will).
+- **Drawer**: a **Requirements match** card (✓ / ~ / ✗ per requirement, the fact that proves it, a cover-letter hint for gaps, the tier), and **How this was made** lists every tool call the agent made.
+- **Evals**: `pipeline_v2` (with the agent) and `pipeline_v2_retrieval` (the same, with plain retrieval instead), plus a "Requirements with evidence" column. The eval cache now saves and replays tool calls.
+
+**Agent vs. no agent, on a real run** (13 facts from your spec §7; a made-up AI-engineering JD with 8 requirements, including LangGraph and C# as deliberate gaps)
+
+| | Agent | Retrieval only (nearest facts by similarity) |
+| --- | --- | --- |
+| AI calls | 4 (1 search turn, 1 "done" turn, 1 embedding, 1 answer) | 1 |
+| Tokens | ~5,600 | ~50 |
+| Result | 6 strong, 2 gaps: all correct, each citing the right fact | 3 strong, 3 partial, 2 gaps: directions mostly right, but it underrates "Python and SQL" and cites unrelated "top 3" facts |
+| Fit | Tier A (85%) | Tier B (62%) |
+| Cover-letter hint | LangGraph: "your MCP servers and agent tool calling" | none |
+
+**What I learned**
+- **Tool calling is a conversation.** The model doesn't run anything: it *asks* for a tool with arguments, your code runs it, and you send the result back as the next message. An "agent" is that conversation in a loop, with a way out.
+- **What made the difference was judgement, not looping.** In both real runs, the agent made all 8 searches in its *first* turn, never searched again, and still beat retrieval clearly. Similarity scores alone can't tell a real match (0.56, "Python and SQL") from a non-match (0.53, "LangGraph"); reading the facts can. On this data, "search everything at once, then judge" was enough. The loop allowance (up to 6 rounds) is a safety net for harder JDs, and the evals with your real cases will show whether it's ever used.
+- **Thresholds have to come from real data.** My guessed similarity cut-offs (0.75 / 0.65) were above every real score (0.49–0.69); they were recalibrated from the run.
+- **Never trust the agent's citations.** Code re-checks every fact ID against your confirmed facts, so a made-up or unconfirmed fact can't reach the CV.
+- **Keep tools read-only and few.** Two read-only tools over your own confirmed facts means the worst a confused agent can do is a bad search.
+
+**Files changed**
+- `migrations/013_fact_embedding.sql` (new): `fact_bank.embedding`
+- `src/job_hunt_agent/cv_tailor/evidence.py`, `embeddings.py` (new); `pipeline.py` (`map_evidence` step, `PIPELINE_V2`, the run's call cap raised to 60, tool calls in the trace); `state.py` (facts, evidence, fit); `llm.py` (prompts can be a conversation; model names for the agent)
+- `src/job_hunt_agent/api.py`: runs get your confirmed facts and save new embeddings; editing a fact's text clears its embedding; the run's result includes the evidence and fit
+- `front-end/src/v2/TailorRun.jsx` (Requirements match, tool calls), `v2.css`
+- `evals/`: `pipeline_v2`, `pipeline_v2_retrieval`, facts on each case, tool calls in the cache, the new column
+- `tests/test_evidence.py` (new, 15 tests); `tests/test_pipeline.py`, `tests/test_evals.py` updated
+
+**Changed from the plan**
+- The final answer is a separate call without tools, given every fact the searches found. Asking for JSON in the same call as tools isn't reliable with Gemini, and a fresh prompt keeps the answer focused.
+- The fit score shows in the Requirements match card (after a run), not the Fit check card: it needs the evidence, which only a run has.
+- Requirements in the "other" category (availability, work authorisation) aren't mapped: they're the fit check's job.
+- The embedding cache table became a column on the facts (the fewer-tables revision).
+
+**Next**: Step 8, the planner: turns the evidence into a change list with exact replacement text. This is the MVP.

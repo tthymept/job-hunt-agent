@@ -27,6 +27,8 @@ class Case:
     master_cv: dict
     final_cv: dict
     meta: dict = field(default_factory=dict)
+    # Your confirmed facts (the same for every case), for pipelines that use them
+    facts: list[dict] = field(default_factory=list)
 
 
 def read_jd(folder: Path, meta: dict) -> str | None:

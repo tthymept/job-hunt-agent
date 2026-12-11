@@ -1,6 +1,6 @@
 # Step 7: Evidence mapper (first agent)
 
-**Phase:** The pipeline · **Depends on:** step 6 · **Status:** Not started
+**Phase:** The pipeline · **Depends on:** step 6 · **Status:** Built (11 Dec 2026). Run migration 013. See the [build log](../BUILD_LOG.md#step-7-evidence-mapper-first-agent-11-dec-2026)
 
 ## Goal
 

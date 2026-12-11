@@ -37,6 +37,8 @@ DEFAULT_MODEL = "gemini-3.5-flash-lite"
 MODELS = {
     "fact_seed": DEFAULT_MODEL,
     "jd_parse": DEFAULT_MODEL,
+    "evidence_search": DEFAULT_MODEL,   # the evidence mapper's tool-calling loop
+    "evidence_answer": DEFAULT_MODEL,   # ...and its final answer
 }
 
 # Seconds to wait before each retry when Gemini says "too many requests" (429)
@@ -162,8 +164,9 @@ def generate(model: str, prompt: str, config) -> object:
     return with_retries(lambda: client.models.generate_content(model=model, contents=prompt, config=config))
 
 
-def call_structured(node: str, prompt: str, schema: type[BaseModel], temperature: float = 0.0):
-    """Asks the node's model for JSON matching the schema. Returns (parsed, Usage)."""
+def call_structured(node: str, prompt, schema: type[BaseModel], temperature: float = 0.0):
+    """Asks the node's model for JSON matching the schema. Returns (parsed, Usage).
+    prompt is a string, or a whole conversation (a list of types.Content)."""
     model = MODELS.get(node, DEFAULT_MODEL)
     config = types.GenerateContentConfig(
         temperature=temperature,

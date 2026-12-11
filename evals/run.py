@@ -37,6 +37,7 @@ RESULTS_DIR = Path(__file__).parent / "results"
 RATE_KEYS = [
     "hard_pass_all", "hard_pass_changed", "unsupported_rate", "lost_number_rate",
     "similarity_to_final", "your_edits_also_made", "edits_you_did_not_make",
+    "evidence_coverage",
 ]
 
 
@@ -45,20 +46,29 @@ def database():
     return create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_SERVICE_KEY"])
 
 
-def load_facts_text(user_id: int) -> str:
-    """Your confirmed facts from the fact bank (read only), as one text, so a
-    claim backed by a fact isn't counted as unsupported. Empty if the database
-    can't be reached."""
+def load_facts(user_id: int) -> list[dict]:
+    """Your confirmed facts from the fact bank (read only), shaped like the
+    pipeline's state.facts. Empty if the database can't be reached."""
     try:
         rows = (
-            database().table("fact_bank").select("text, tools, metrics")
-            .eq("user_id", user_id).eq("confirmed", True).execute().data
+            database().table("fact_bank")
+            .select("fact_id, project_or_role, text, tools, metrics, source_ref, embedding")
+            .eq("user_id", user_id).eq("confirmed", True).order("fact_id").execute().data
         )
     except Exception as e:
         print(f"Could not load facts ({e}); claims are checked against the master CV only.")
-        return ""
-    print(f"Checking claims against the master CV and {len(rows)} confirmed facts.")
-    return "\n".join(" ".join([r["text"], *(r.get("tools") or []), *(r.get("metrics") or [])]) for r in rows)
+        return []
+    print(f"Using {len(rows)} confirmed facts: as support for claims, and for the evidence mapper.")
+    return [{
+        "id": r["fact_id"], "project": r["project_or_role"], "text": r["text"],
+        "tools": r.get("tools") or [], "metrics": r.get("metrics") or [],
+        "sourceRef": r.get("source_ref"), "embedding": r.get("embedding"),
+    } for r in rows]
+
+
+def facts_as_text(facts: list[dict]) -> str:
+    """The facts as one text, so a claim backed by a fact isn't counted as unsupported."""
+    return "\n".join(" ".join([f["text"], *f["tools"], *f["metrics"]]) for f in facts)
 
 
 def load_rule_context(user_id: int) -> CheckContext:
@@ -157,9 +167,10 @@ def write_summary() -> str:
     header = (
         "| Pipeline | Cases (failed) | Hard-rule pass, all bullets | Hard-rule pass, changed bullets "
         "| Changed bullets with unsupported claims | Changed bullets that lost a number | Similarity to your final CV "
-        "| Your edits it also made | Its edits you didn't make | Tokens per case | API seconds per case | Run on |"
+        "| Your edits it also made | Its edits you didn't make | Requirements with evidence "
+        "| Tokens per case | API seconds per case | Run on |"
     )
-    rows = [header, "|" + " --- |" * 12]
+    rows = [header, "|" + " --- |" * 13]
     for name in order:
         r = results[name]
         a = r["aggregate"]
@@ -168,7 +179,8 @@ def write_summary() -> str:
             f"| {fmt(a['hard_pass_changed'], 'pct')} | {fmt(a['unsupported_rate'], 'pct')} "
             f"| {fmt(a['lost_number_rate'], 'pct')} "
             f"| {fmt(a['similarity_to_final'], 'ratio')} | {fmt(a['your_edits_also_made'], 'pct')} "
-            f"| {fmt(a['edits_you_did_not_make'], 'pct')} | {fmt(a['tokens_per_case'], 'int')} "
+            f"| {fmt(a['edits_you_did_not_make'], 'pct')} | {fmt(a['evidence_coverage'], 'pct')} "
+            f"| {fmt(a['tokens_per_case'], 'int')} "
             f"| {fmt(a['api_seconds_per_case'], 'sec')} | {r['date']} |"
         )
     text = "\n".join([
@@ -188,6 +200,8 @@ def write_summary() -> str:
         "'runtime by 37%'). Sometimes that's a deliberate trim, so read the per-case reports.",
         "- **Similarity**: for each bullet in your final CV, how close the pipeline's nearest bullet is "
         "(difflib ratio, 1.0 = identical), averaged. Compare with `no_change`.",
+        "- **Requirements with evidence**: share of the JD's skill / experience / education requirements "
+        "matched to a confirmed fact (strong or partial). Only for pipelines with an evidence step.",
         "- **API seconds** are as recorded when each answer was first fetched, so replays report the same.",
         "",
     ])
@@ -220,7 +234,10 @@ def main() -> None:
         real = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
     client = CachedClient(real, mode=cache_mode, min_interval=args.min_interval)
 
-    facts_text = "" if args.no_facts else load_facts_text(args.user_id)
+    facts = [] if args.no_facts else load_facts(args.user_id)
+    facts_text = facts_as_text(facts)
+    for case in cases:
+        case.facts = facts
     ctx = CheckContext() if args.default_rules else load_rule_context(args.user_id)
     pipelines = args.pipeline or list(PIPELINES)
     save = not args.case

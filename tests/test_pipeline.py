@@ -275,7 +275,8 @@ def test_starting_a_run_saves_it_queued_and_runs_it_in_the_background(monkeypatc
     monkeypatch.setattr(api, "execute_run", lambda uid, tid, run: started.append((tid, run["runId"])))
     res = client.post("/api/tracker/3/tailor-run", json={"tailorAnyway": True}).json()["run"]
     assert res["status"] == "queued" and res["tailorAnyway"] is True
-    assert [n["status"] for n in res["nodes"]] == ["pending"] * 4
+    assert [n["node"] for n in res["nodes"]] == ["read_jd", "check_fit", "map_evidence", "write_suggestions", "check_rules"]
+    assert {n["status"] for n in res["nodes"]} == {"pending"}
     assert started == [(3, res["runId"])]
 
 
@@ -317,7 +318,7 @@ def test_execute_run_saves_progress_then_the_result(monkeypatch):
         state.suggestions = [{"label": "EGCO", "lines": []}]
 
     nodes = [pipeline.read_jd, step("write", suggest)]
-    monkeypatch.setattr(api, "PIPELINE_V1", nodes)
+    monkeypatch.setattr(api, "TAILOR_PIPELINE", nodes)
     run = {"runId": "r9", "status": "queued", "tailorAnyway": False, "startedAt": NOW.isoformat(), "nodes": initial_trace(nodes)}
     api.execute_run(1, 3, run)
 

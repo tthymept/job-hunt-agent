@@ -39,7 +39,7 @@ class FakeModels:
         usage = SimpleNamespace(prompt_token_count=100, candidates_token_count=20)
         return SimpleNamespace(text=self.answer(contents), usage_metadata=usage)
 
-    def embed_content(self, model, contents):
+    def embed_content(self, model, contents, config=None):
         self.calls += 1
         return SimpleNamespace(embeddings=[SimpleNamespace(values=[1.0, 0.0]) for _ in contents])
 

@@ -20,11 +20,17 @@ class TailorState(BaseModel):
     employer: str = ""
     me: dict = {}                           # the About me details, for the fit check
     tailor_anyway: bool = False             # the user chose to go on past a blocked fit check
+    # The user's confirmed facts: {id, project, text, tools, metrics, sourceRef, embedding}
+    facts: list[dict] = []
 
     # Filled in by the steps
     jd_profile: JDProfile | None = None     # read_jd (or a saved reading passed in)
     jd_profile_is_new: bool = False         # read in this run, so it should be saved
     eligibility: dict | None = None         # check_fit
+    evidence: list[dict] | None = None      # map_evidence: one entry per requirement
+    fit: dict | None = None                 # map_evidence: score, tier, must-have gaps
+    # map_evidence: embeddings made in this run for facts that had none, so they can be saved
+    new_fact_embeddings: dict[int, list[float]] = {}
     tailored: dict | None = None            # write_suggestions: the tailor agent's output
     suggestions: list[dict] | None = None   # check_rules: what the drawer shows
 

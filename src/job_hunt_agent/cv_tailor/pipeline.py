@@ -25,6 +25,8 @@ from typing import Callable
 
 from job_hunt_agent import tailor_agent
 from job_hunt_agent.cv_tailor.eligibility import check_eligibility
+from job_hunt_agent.cv_tailor.embeddings import embed_texts
+from job_hunt_agent.cv_tailor.evidence import check_evidence, fit_score, map_with_agent, requirements_to_map
 from job_hunt_agent.cv_tailor.jd_parser import parse_jd
 from job_hunt_agent.cv_tailor.llm import Budget, BudgetExceeded, RateLimited, budget_scope
 from job_hunt_agent.cv_tailor.rules import CheckContext
@@ -32,9 +34,11 @@ from job_hunt_agent.cv_tailor.state import TailorState
 from job_hunt_agent.cv_tailor.suggestions import tailored_groups
 
 # The most a run may use. The classic tailor agent makes about one call per
-# relevant CV entry plus one or two for embeddings: a 13-entry CV took 16 calls
-# and ~5,000 tokens. The cap is there to stop a runaway loop, not a normal run.
-MAX_LLM_CALLS = 40
+# relevant CV entry plus two for embeddings (a 13-entry CV took 16 calls and
+# ~5,000 tokens), and the evidence mapper up to 2 per round (a search turn and
+# its embeddings) plus one answer. The cap is there to stop a runaway loop,
+# not a normal run.
+MAX_LLM_CALLS = 60
 MAX_TOKENS = 150_000
 
 
@@ -51,6 +55,11 @@ class RunContext:
         """A short line about what the running step did, for the trace."""
         if self._entry is not None:
             self._entry["note"] = text
+
+    def log_tool(self, call: dict) -> None:
+        """One tool call an agent step made: {tool, args, result}."""
+        if self._entry is not None:
+            self._entry.setdefault("tools", []).append(call)
 
     def report(self, current: str | None) -> None:
         if self.on_progress:
@@ -84,6 +93,37 @@ def check_fit(state: TailorState, ctx: RunContext) -> TailorState:
     return state
 
 
+def map_evidence(state: TailorState, ctx: RunContext) -> TailorState:
+    """The evidence mapper agent (evidence.py): which confirmed fact proves
+    each requirement, and the fit score that follows."""
+    requirements = requirements_to_map(state.jd_profile)
+    if not requirements:
+        state.evidence, state.fit = [], None
+        ctx.note("No skill or experience requirements to match")
+        return state
+    if not state.facts:
+        state.evidence = check_evidence([], requirements, [])
+        state.fit = fit_score(state.evidence)
+        ctx.note("No confirmed facts yet: confirm some on My CV → Facts")
+        return state
+
+    # Facts confirmed or edited since the last run have no embedding yet
+    missing = [f for f in state.facts if not f.get("embedding")]
+    if missing:
+        for fact, vector in zip(missing, embed_texts([f["text"] for f in missing])):
+            fact["embedding"] = vector
+            state.new_fact_embeddings[fact["id"]] = vector
+
+    state.evidence, tool_log = map_with_agent(requirements, state.facts)
+    for entry in tool_log:
+        ctx.log_tool(entry)
+    state.fit = fit_score(state.evidence)
+    counts = {s: sum(e["strength"] == s for e in state.evidence) for s in ("strong", "partial", "gap")}
+    ctx.note(f"{counts['strong']} strong, {counts['partial']} partial, {counts['gap']} gaps · "
+             f"Tier {state.fit['tier']} ({state.fit['score']:.0%}) · {len(tool_log)} tool calls")
+    return state
+
+
 def write_suggestions(state: TailorState, ctx: RunContext) -> TailorState:
     # The classic agent calls Gemini through its own MeteredClient, so its
     # calls get retries and count against this run's budget too
@@ -107,13 +147,18 @@ def check_rules(state: TailorState, ctx: RunContext) -> TailorState:
 LABELS = {
     "read_jd": "Reading the job description",
     "check_fit": "Checking eligibility",
+    "map_evidence": "Matching your facts",
     "write_suggestions": "Writing suggestions",
     "check_rules": "Checking your rules",
 }
 
-# Version 1: the classic tailor agent, inside the new pipeline. Later steps
-# replace nodes here; the runner stays the same.
+# Version 1 (step 6): the classic tailor agent, inside the new pipeline.
 PIPELINE_V1: list[Node] = [read_jd, check_fit, write_suggestions, check_rules]
+# Version 2 (step 7): adds the evidence mapper agent. Later steps replace
+# nodes; the runner stays the same.
+PIPELINE_V2: list[Node] = [read_jd, check_fit, map_evidence, write_suggestions, check_rules]
+# What the app runs
+PIPELINE = PIPELINE_V2
 
 
 # ---------------------------------------------------------------------------

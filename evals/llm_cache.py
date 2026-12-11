@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
+from google.genai import types
 from pydantic import BaseModel
 
 CACHE_DIR = Path(__file__).parent / ".cache"
@@ -86,15 +87,22 @@ class CachedModels:
         def call():
             response = self.real.generate_content(model=model, contents=contents, config=config)
             usage = response.usage_metadata
+            calls = getattr(response, "function_calls", None) or []
             return {
-                "text": response.text,
+                # A tool-calling turn has no text, only function calls
+                "text": None if calls else response.text,
+                "function_calls": [{"name": c.name, "args": dict(c.args or {})} for c in calls],
                 "tokens_in": getattr(usage, "prompt_token_count", 0) or 0,
                 "tokens_out": getattr(usage, "candidates_token_count", 0) or 0,
             }
 
         record = self._get(cache_key("generate", model, contents, config), call)
+        calls = [types.FunctionCall(name=c["name"], args=c["args"]) for c in record.get("function_calls") or []]
+        parts = [types.Part(function_call=c) for c in calls] or [types.Part(text=record["text"] or "")]
         return SimpleNamespace(
             text=record["text"],
+            function_calls=calls or None,
+            candidates=[SimpleNamespace(content=types.Content(role="model", parts=parts))],
             usage_metadata=SimpleNamespace(
                 prompt_token_count=record["tokens_in"], candidates_token_count=record["tokens_out"]
             ),
@@ -102,7 +110,8 @@ class CachedModels:
 
     def embed_content(self, model, contents, config=None):
         def call():
-            response = self.real.embed_content(model=model, contents=contents)
+            kwargs = {"config": config} if config is not None else {}
+            response = self.real.embed_content(model=model, contents=contents, **kwargs)
             # Rounded so the stored file stays small. Replays get the same rounded values.
             return {"vectors": [[round(v, 6) for v in e.values] for e in response.embeddings]}
 

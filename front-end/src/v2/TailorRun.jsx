@@ -34,6 +34,45 @@ function Steps({ nodes }) {
   )
 }
 
+const EVIDENCE_MARK = { strong: '✓', partial: '~', gap: '✗' }
+
+// Which confirmed fact proves each requirement (the evidence mapper agent),
+// with the fit score that follows. Gaps get a hint for the cover letter.
+function RequirementsMatch({ evidence, fit }) {
+  if (!evidence) return null
+  if (evidence.length === 0) {
+    return <p className="fit-note">The job description lists no skill or experience requirements to match.</p>
+  }
+  return (
+    <div className="card evidence-card">
+      <div className="fit-head">
+        <h4>Requirements match</h4>
+        {fit && (
+          <span className={`fit-pill tier-${fit.tier}`} title="Must-haves count double">
+            Tier {fit.tier} · {Math.round(fit.score * 100)}%
+          </span>
+        )}
+      </div>
+      <ul className="fit-checks">
+        {evidence.map(e => (
+          <li key={e.requirement} className={`fit-check evidence-${e.strength}`}>
+            <span className="fit-mark" aria-label={e.strength}>{EVIDENCE_MARK[e.strength]}</span>
+            <div>
+              <b>{e.requirement}</b> <span className="evidence-kind">{e.kind}</span>
+              <div className="evidence-why">{e.explanation}</div>
+              {e.facts.map(f => <q key={f.id} className="fit-quote">{f.text}</q>)}
+              {e.coverLetterHint && <div className="evidence-hint">For your cover letter: {e.coverLetterHint}</div>}
+            </div>
+          </li>
+        ))}
+      </ul>
+      {fit?.mustGaps > 0 && (
+        <p className="fit-note">{fit.mustGaps} must-have requirement{fit.mustGaps === 1 ? '' : 's'} with no confirmed fact.</p>
+      )}
+    </div>
+  )
+}
+
 // Each step's numbers, for debugging and demos
 function HowItWasMade({ run }) {
   const total = run.usage
@@ -51,7 +90,17 @@ function HowItWasMade({ run }) {
               <td>{n.seconds !== undefined ? `${n.seconds}s` : ''}</td>
               <td>{n.llmCalls ?? ''}</td>
               <td>{n.tokensIn !== undefined ? (n.tokensIn + n.tokensOut).toLocaleString() : ''}</td>
-              <td>{n.note || (n.status === 'skipped' ? 'skipped' : '')}</td>
+              <td>
+                {n.note || (n.status === 'skipped' ? 'skipped' : '')}
+                {/* An agent step's tool calls, in the order it made them */}
+                {n.tools?.length > 0 && (
+                  <ol className="run-tools">
+                    {n.tools.map((t, i) => (
+                      <li key={i}><code>{t.tool}({Object.values(t.args).map(v => JSON.stringify(v)).join(', ')})</code> → {t.result}</li>
+                    ))}
+                  </ol>
+                )}
+              </td>
             </tr>
           ))}
         </tbody>
@@ -137,6 +186,7 @@ export default function TailorRun({ trackingId, held, tailorAnyway, onTailorAnyw
         <>
           <Steps nodes={run.nodes} />
           {stoppedMessage(run.stoppedReason) && <p className="run-stopped">{stoppedMessage(run.stoppedReason)}</p>}
+          {run.status === 'done' && <RequirementsMatch evidence={run.result?.evidence} fit={run.result?.fit} />}
           {suggestions && <SuggestionList groups={suggestions} />}
           {!live && <HowItWasMade run={run} />}
         </>

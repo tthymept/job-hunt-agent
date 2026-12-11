@@ -31,7 +31,7 @@ from job_hunt_agent.cv_tailor.eligibility import check_eligibility, clean_profil
 from job_hunt_agent.cv_tailor.facts import find_facts
 from job_hunt_agent.cv_tailor.jd_parser import JDProfile, description_hash, parse_jd
 from job_hunt_agent.cv_tailor.jd_parser import model_name as jd_model_name
-from job_hunt_agent.cv_tailor.pipeline import PIPELINE_V1, RunContext, initial_trace, run_pipeline
+from job_hunt_agent.cv_tailor.pipeline import PIPELINE as TAILOR_PIPELINE, RunContext, initial_trace, run_pipeline
 from job_hunt_agent.cv_tailor.state import TailorState
 from job_hunt_agent.cv_tailor.rules import NOT_CHECKABLE_YET, CheckContext, check_bullet, context_from_rules
 from job_hunt_agent.cv_tailor.suggestions import issue_payload, tailored_groups
@@ -1551,6 +1551,8 @@ def update_fact(fact_id: int, body: FactUpdateBody):
         changes["project_or_role"] = clean_text(body.project, MAX_PROJECT_CHARS, "project")
     if body.text is not None:
         changes["text"] = clean_text(body.text, MAX_FACT_CHARS, "fact")
+        # The old embedding described the old text: the next run makes a new one
+        changes["embedding"] = None
     # Sent but left empty: clean_text turned it into None
     if any(changes.get(key, "") is None for key in ("project_or_role", "text")):
         raise HTTPException(status_code=400, detail="A fact needs a project and some text.")
@@ -1915,6 +1917,25 @@ def run_view(run: dict | None, now: datetime) -> dict | None:
 RUN_SLOT = threading.Semaphore(1)
 
 
+def load_run_facts(uid: int) -> list[dict]:
+    """The user's confirmed facts, for the evidence mapper. None yet (or no
+    fact_bank table) just means every requirement comes out as a gap."""
+    try:
+        rows = (
+            supabase.table("fact_bank")
+            .select("fact_id, project_or_role, text, tools, metrics, source_ref, embedding")
+            .eq("user_id", uid).eq("confirmed", True).order("fact_id").execute().data
+        )
+    except Exception as e:
+        print(f"Could not load facts for the run: {e}")
+        return []
+    return [{
+        "id": r["fact_id"], "project": r["project_or_role"], "text": r["text"],
+        "tools": r.get("tools") or [], "metrics": r.get("metrics") or [],
+        "sourceRef": r.get("source_ref"), "embedding": r.get("embedding"),
+    } for r in rows]
+
+
 def execute_run(uid: int, tracking_id: int, run: dict) -> None:
     """Runs the pipeline for one tracked job (waiting for any other run to
     finish first) and saves its progress as it goes. Called in the background,
@@ -1934,6 +1955,7 @@ def run_and_save(uid: int, tracking_id: int, run: dict) -> None:
             jd_text=description, job_title=title, employer=employer,
             me=user.get("eligibility_profile") or {}, tailor_anyway=run["tailorAnyway"],
             jd_profile=saved_jd_profile(row, description),
+            facts=load_run_facts(uid),
         )
 
         def progress(trace: list[dict], current: str | None) -> None:
@@ -1941,9 +1963,11 @@ def run_and_save(uid: int, tracking_id: int, run: dict) -> None:
             save_run(uid, tracking_id, run)
 
         ctx = RunContext(rules=rule_context(uid), on_progress=progress)
-        state = run_pipeline(state, PIPELINE_V1, ctx)
+        state = run_pipeline(state, TAILOR_PIPELINE, ctx)
         if state.jd_profile_is_new:
             save_jd_profile(uid, tracking_id, description, state.jd_profile)
+        for fact_id, vector in state.new_fact_embeddings.items():
+            supabase.table("fact_bank").update({"embedding": vector}).eq("fact_id", fact_id).eq("user_id", uid).execute()
 
         reason = state.stopped_reason
         used = ctx.budget.used
@@ -1953,7 +1977,8 @@ def run_and_save(uid: int, tracking_id: int, run: dict) -> None:
             currentNode=None,
             nodes=ctx.trace,
             usage={"llmCalls": used.calls, "tokensIn": used.tokens_in, "tokensOut": used.tokens_out},
-            result={"suggestions": state.suggestions, "eligibility": state.eligibility},
+            result={"suggestions": state.suggestions, "eligibility": state.eligibility,
+                    "evidence": state.evidence, "fit": state.fit},
         )
     except Exception as e:
         print(f"Tailoring run {run['runId']} failed: {e}")
@@ -1989,7 +2014,7 @@ def start_tailor_run(tracking_id: int, body: StartRunBody, background_tasks: Bac
         "startedAt": now.isoformat(),
         "finishedAt": None,
         "currentNode": None,
-        "nodes": initial_trace(PIPELINE_V1),
+        "nodes": initial_trace(TAILOR_PIPELINE),
         "stoppedReason": None,
         "usage": None,
         "result": None,
