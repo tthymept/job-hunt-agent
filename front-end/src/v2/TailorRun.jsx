@@ -36,40 +36,70 @@ function Steps({ nodes }) {
 }
 
 const EVIDENCE_MARK = { strong: '✓', partial: '~', gap: '✗' }
+const STRENGTH_LABEL = { strong: 'Proven', partial: 'Partly proven', gap: 'Missing' }
+const KIND_LABEL = { must: 'Required', nice: 'Nice to have' }
 
-// Which confirmed fact proves each requirement (the evidence mapper agent),
-// with the fit score that follows. Gaps get a hint for the cover letter.
+// One requirement: a line you can open to see why, and the facts that prove it
+function RequirementRow({ e }) {
+  return (
+    <details className={`req-row evidence-${e.strength}`}>
+      <summary>
+        <span className="fit-mark" aria-label={STRENGTH_LABEL[e.strength]}>{EVIDENCE_MARK[e.strength]}</span>
+        <span className="req-text">{e.requirement}</span>
+        <span className={`req-kind ${e.kind}`}>{KIND_LABEL[e.kind]}</span>
+      </summary>
+      <div className="req-body">
+        <div className="req-status">{STRENGTH_LABEL[e.strength]}: {e.explanation}</div>
+        {e.facts.length > 0 && (
+          <div className="req-evidence">
+            <div className="req-label">Shown by your facts (already on My CV → Facts, nothing to add):</div>
+            <ul>{e.facts.map(f => <li key={f.id}>{f.text}</li>)}</ul>
+          </div>
+        )}
+        {e.coverLetterHint && <div className="evidence-hint">For your cover letter: {e.coverLetterHint}</div>}
+      </div>
+    </details>
+  )
+}
+
+// How much of the job your confirmed facts prove (the evidence mapper agent).
+// A summary that's always visible, then one dropdown per requirement.
 function RequirementsMatch({ evidence, fit }) {
   if (!evidence) return null
   if (evidence.length === 0) {
     return <p className="fit-note">The job description lists no skill or experience requirements to match.</p>
   }
+  const count = s => evidence.filter(e => e.strength === s).length
+  const missingRequired = evidence.filter(e => e.strength === 'gap' && e.kind === 'must')
+  const missingNice = evidence.filter(e => e.strength === 'gap' && e.kind === 'nice')
   return (
     <div className="card evidence-card">
       <div className="fit-head">
         <h4>Requirements match</h4>
-        {fit && (
-          <span className={`fit-pill tier-${fit.tier}`} title="Must-haves count double">
-            Tier {fit.tier} · {Math.round(fit.score * 100)}%
-          </span>
-        )}
+        {fit && <span className={`match-score tier-${fit.tier}`}>{Math.round(fit.score * 100)}% match</span>}
       </div>
-      <ul className="fit-checks">
-        {evidence.map(e => (
-          <li key={e.requirement} className={`fit-check evidence-${e.strength}`}>
-            <span className="fit-mark" aria-label={e.strength}>{EVIDENCE_MARK[e.strength]}</span>
-            <div>
-              <b>{e.requirement}</b> <span className="evidence-kind">{e.kind}</span>
-              <div className="evidence-why">{e.explanation}</div>
-              {e.facts.map(f => <q key={f.id} className="fit-quote">{f.text}</q>)}
-              {e.coverLetterHint && <div className="evidence-hint">For your cover letter: {e.coverLetterHint}</div>}
-            </div>
-          </li>
-        ))}
-      </ul>
-      {fit?.mustGaps > 0 && (
-        <p className="fit-note">{fit.mustGaps} must-have requirement{fit.mustGaps === 1 ? '' : 's'} with no confirmed fact.</p>
+      <p className="fit-note match-explain">
+        How much of this job your confirmed facts prove. Required items count double.
+      </p>
+      <p className="match-summary">
+        <span className="evidence-strong">✓ {count('strong')} proven</span>
+        <span className="evidence-partial">~ {count('partial')} partly</span>
+        <span className="evidence-gap">✗ {count('gap')} missing</span>
+      </p>
+      {missingRequired.length > 0 && (
+        <div className="match-missing">
+          <b>Missing (required):</b> {missingRequired.map(e => e.requirement).join('; ')}.
+          {' '}None of your confirmed facts shows {missingRequired.length === 1 ? 'this' : 'these'}. If you have
+          the experience, add it as a fact on My CV; if not, open the item for a cover-letter idea.
+        </div>
       )}
+      {missingNice.length > 0 && (
+        <div className="fit-note">Missing (nice to have): {missingNice.map(e => e.requirement).join('; ')}.</div>
+      )}
+      <details className="req-list">
+        <summary>See all {evidence.length} requirements</summary>
+        {evidence.map(e => <RequirementRow key={e.requirement} e={e} />)}
+      </details>
     </div>
   )
 }

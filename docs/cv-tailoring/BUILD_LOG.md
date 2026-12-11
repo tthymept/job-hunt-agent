@@ -611,3 +611,24 @@ Second run (with your availability, which also made the fit check **block** the 
 - The cards are read-only; accept / edit / reject is step 9.
 
 **Next**: Step 9, human review: accept, edit or reject each change, a live rule check while editing, and your decisions saved for learning later.
+
+### Step 8, after first use: clearer results (11 Dec 2026)
+
+**Why**: your first real run on the site was confusing in several places, and showed one bug.
+
+| What was confusing | Fix |
+| --- | --- |
+| Italic quotes under each requirement looked like new bullets to add | They're the facts that prove it. Now labelled "Shown by your facts (already on My CV → Facts, nothing to add)", in plain text, inside each requirement's dropdown |
+| "Tier B · 73%" meant nothing | "**73% match**", with one line saying what it measures. Not called an "ATS score": real ATS systems score keywords with formulas we can't know, so that label would mislead |
+| `must` / `nice` | "Required" / "Nice to have" |
+| "1 must-have requirement with no confirmed fact" | Names it: "**Missing (required):** Kotlin. None of your confirmed facts shows this…" |
+| Explanations said "Fact 1 states…" | The evidence prompt now asks for plain words, never fact ids |
+| A long list before the suggestions | A short summary (✓ proven · ~ partly · ✗ missing) stays visible; the requirements sit under "See all N requirements", one dropdown each |
+| Change cards with no bullet text | The verdict now says what kind of changes there are, e.g. "Header line, Project order · no bullet changes needed" |
+| `#27 #28` on a change | "Based on 2 of your facts", which opens to the fact text |
+
+**The bug**: a **"Length: 1 line longer"** must-fix appeared when the only "addition" was a new header line. Your CV was read before header lines were extracted, so the app thought there was no header and counted the new one as an extra line. A CV always has a header, so the line budget no longer counts it.
+
+**Also**: the header rule counted "&" as a word, so "Back-End & AI Engineering" was called too long. "&" and "and" no longer count.
+
+**What I learned**: a result can be correct and still useless if it isn't explained. Labels that are obvious to the person who built it ("Tier B", "must", "#27") mean nothing to the person using it. Say what it is, in plain words, where it's shown.

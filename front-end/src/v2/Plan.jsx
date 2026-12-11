@@ -6,6 +6,23 @@ const TYPE_LABEL = {
   rewrite: 'Rewrite', add: 'Add', cut: 'Cut', skills: 'Skills line', header: 'Header', reorder: 'Reorder', budget: 'Length',
 }
 const MAX_OPTIONAL_SHOWN = 3
+// Changes to the bullets themselves, as opposed to the header, order, skills or length
+const BULLET_TYPES = ['rewrite', 'add', 'cut']
+
+// One line saying what kinds of change there are, e.g. "Header and project
+// order only · no bullet changes needed"
+function planSummary(changes, bulletChanges) {
+  if (changes.length === 0) return 'Nothing to change.'
+  const other = [...new Set(changes.filter(c => !BULLET_TYPES.includes(c.type)).map(c => TYPE_SUMMARY[c.type]))]
+  const bullets = bulletChanges === 0
+    ? 'no bullet changes needed'
+    : `${bulletChanges} bullet change${bulletChanges === 1 ? '' : 's'}`
+  return other.length ? `${other.join(', ')} · ${bullets}` : bullets.charAt(0).toUpperCase() + bullets.slice(1)
+}
+
+const TYPE_SUMMARY = {
+  header: 'Header line', reorder: 'Project order', skills: 'Skills line', budget: 'Length',
+}
 
 // Why a change can't simply be used yet: a claim no confirmed fact backs, or
 // a warning from the checks (numbers from two facts, the wrong project)
@@ -33,9 +50,10 @@ function ChangeCard({ change: c }) {
       {c.order && <ol className="change-order">{c.order.map(o => <li key={o}>{o}</li>)}</ol>}
       <div className="change-why">{c.reason}</div>
       {c.facts.length > 0 && (
-        <div className="change-facts">
-          From your facts: {c.facts.map(f => <span key={f.id} className="badge" title={f.text}>#{f.id}</span>)}
-        </div>
+        <details className="change-facts">
+          <summary>Based on {c.facts.length} of your facts</summary>
+          <ul>{c.facts.map(f => <li key={f.id}>{f.text}</li>)}</ul>
+        </details>
       )}
       {c.status === 'confirm_first' && (
         <div className="change-confirm"><b>Check before using:</b> {confirmReasons(c).join('. ')}.</div>
@@ -56,6 +74,7 @@ export default function Plan({ plan }) {
   const optional = changes.filter(c => c.priority === 'optional')
   const shownOptional = showAll ? optional : ready ? optional.slice(0, MAX_OPTIONAL_SHOWN) : []
   const hidden = optional.length - shownOptional.length
+  const bulletChanges = changes.filter(c => BULLET_TYPES.includes(c.type)).length
 
   return (
     <div className="plan">
@@ -63,6 +82,7 @@ export default function Plan({ plan }) {
         {ready
           ? <>✓ Ready to send{shownOptional.length > 0 && ` · ${shownOptional.length} optional tweak${shownOptional.length === 1 ? '' : 's'}`}</>
           : <>{verdict.mustFix} must-fix change{verdict.mustFix === 1 ? '' : 's'}</>}
+        <div className="plan-summary">{planSummary(changes, bulletChanges)}</div>
       </div>
       {changes.length === 0 && <p className="fit-note">No changes suggested: your CV already fits this job.</p>}
       {must.map(c => <ChangeCard key={c.id} change={c} />)}

@@ -76,6 +76,12 @@ def test_line_growth_counts_only_usable_changes():
     assert line_growth(CV, shorter, CTX) == -2
 
 
+def test_a_new_header_line_never_counts_as_a_longer_cv():
+    # The CV was read before header lines were extracted, so it has none on record
+    header = ChangePlan(changes=[change("header", None, "AI Engineering · Data | Summer 2027 (May - Jul)")], keep_as_is=[])
+    assert line_growth(CV, header, CTX) == 0
+
+
 # ---------------------------------------------------------------------------
 # checks in code
 # ---------------------------------------------------------------------------

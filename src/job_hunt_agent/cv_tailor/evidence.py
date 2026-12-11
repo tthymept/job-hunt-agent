@@ -159,7 +159,8 @@ ANSWER_PROMPT = """Map each job requirement to the candidate's facts found below
 - partial: a fact shows something close but not the same (a related tool, a smaller scope).
 - gap: no fact shows it. Never stretch a fact to cover a requirement.
 - fact_ids: only ids from the list below. Empty for a gap.
-- explanation: one short line saying why.
+- explanation: one short line in plain words saying why, about the candidate's work
+  (e.g. "Built PySpark pipelines at EGCO"). Never mention fact ids or "fact 1".
 - cover_letter_hint: only for a gap: the closest honest thing from these facts the
   candidate could mention instead (e.g. "Java, as a path to C#"). Null otherwise,
   or if nothing is close.

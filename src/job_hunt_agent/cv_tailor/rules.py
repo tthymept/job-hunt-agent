@@ -383,7 +383,9 @@ def check_header_line(text: str, ctx: CheckContext | None = None) -> list[Violat
             "Header should look like 'Focus A · Focus B | Summer 2027 (May - Jul)'", "Header line",
         )]
     focus = [f.strip() for f in match.group("focus").split("·")]
-    if len(focus) > 3 or any(len(f.split()) > 3 for f in focus):
+    # "&" and "and" join words, they aren't words: "Back-End & AI Engineering" is 3
+    words = lambda f: [w for w in f.split() if w.lower() not in ("&", "and")]
+    if len(focus) > 3 or any(len(words(f)) > 3 for f in focus):
         return [Violation(
             "header_format", HARD,
             "Header focus areas are too long: use short focus areas, not the job title", "Header line",

@@ -156,3 +156,5 @@ def test_header_line_format():
     assert rule_ids(check_header_line("AI Engineering | Summer 2027 (May – Jul)")) == ["header_format"]
     too_long = check_header_line("AI & Analytics Engineering Internship · BI | Summer 2027 (May - Jul)")
     assert "too long" in too_long[0].message
+    # "&" joins words, it isn't one: this focus area is 3 words
+    assert check_header_line("Back-End & AI Engineering | Summer 2027 (May - Jul)") == []

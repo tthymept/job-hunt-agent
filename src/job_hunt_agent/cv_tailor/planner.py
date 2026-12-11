@@ -95,8 +95,10 @@ def label(cv: dict, loc: tuple[int, ...]) -> str:
 
 
 def total_lines(cv: dict, ctx: CheckContext) -> int:
-    """The CV's estimated length in lines: every bullet, plus the header line."""
-    return sum(len(estimate_lines(text, ctx)) for _, _, _, text in walk_bullets(cv)) + bool(cv.get("header_line"))
+    """The CV's estimated length in lines, counting every bullet. The header
+    line isn't counted: a CV always has one (even when it was read before
+    header lines were extracted), so a new header replaces it, never adds."""
+    return sum(len(estimate_lines(text, ctx)) for _, _, _, text in walk_bullets(cv))
 
 
 def cv_for_prompt(cv: dict, ctx: CheckContext) -> str:
