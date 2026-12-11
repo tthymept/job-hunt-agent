@@ -122,6 +122,15 @@ def available_days(me: dict) -> tuple[date | None, date | None]:
     return parse_day(me.get("availableFrom")), parse_day(me.get("availableTo"), end_of_month=True)
 
 
+def available_weeks(start: date, end: date) -> float:
+    """Weeks from start to end, counting both days: 10 May to 30 Jul is 82 days."""
+    return ((end - start).days + 1) / 7
+
+
+def show_weeks(weeks: float) -> str:
+    return f"{weeks:.0f} weeks" if abs(weeks - round(weeks)) < 0.05 else f"{weeks:.1f} weeks"
+
+
 def check_duration(jd: JDProfile, me: dict, today: date) -> Check:
     name, quote = "Duration", jd.quote("min_duration_weeks")
     if not jd.min_duration_weeks:
@@ -129,10 +138,16 @@ def check_duration(jd: JDProfile, me: dict, today: date) -> Check:
     start, end = available_days(me)
     if not start or not end:
         return Check(name, "unknown", "Add when you're available on the About me tab.", quote)
-    weeks = (end - start).days / 7
-    reason = (f"Needs at least {jd.min_duration_weeks} weeks. You're available about {weeks:.0f} weeks "
+    weeks = available_weeks(start, end)
+    short_by = jd.min_duration_weeks - weeks
+    reason = (f"Needs at least {jd.min_duration_weeks} weeks. You're available {show_weeks(weeks)} "
               f"({show_day(start)} to {show_day(end)}).")
-    return Check(name, "pass" if weeks >= jd.min_duration_weeks else "block", reason, quote)
+    if short_by <= 0:
+        return Check(name, "pass", reason, quote)
+    if short_by < 1:
+        # A few days short is worth asking about, not a reason to give up
+        return Check(name, "warn", f"{reason} That's {short_by * 7:.0f} days short.", quote)
+    return Check(name, "block", reason, quote)
 
 
 def check_start(jd: JDProfile, me: dict, today: date) -> Check:
@@ -151,7 +166,8 @@ def check_start(jd: JDProfile, me: dict, today: date) -> Check:
     # still fit the minimum duration before you're gone
     last_start = end
     if jd.min_duration_weeks:
-        last_start = date.fromordinal(end.toordinal() - jd.min_duration_weeks * 7)
+        # (+ 1: the last available day counts, as in available_weeks)
+        last_start = date.fromordinal(end.toordinal() + 1 - jd.min_duration_weeks * 7)
     overlaps = start <= latest and last_start >= earliest
     return Check(name, "pass" if overlaps else "block", reason, quote)
 

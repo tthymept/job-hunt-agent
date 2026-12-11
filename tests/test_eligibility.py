@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from job_hunt_agent import api
 from job_hunt_agent.cv_tailor import jd_parser
 from job_hunt_agent.cv_tailor.eligibility import check_eligibility, clean_profile
-from job_hunt_agent.cv_tailor.jd_parser import JDProfile, Quote, clean_months, description_hash
+from job_hunt_agent.cv_tailor.jd_parser import JDProfile, Quote, clean_months, description_hash, tidy
 
 TODAY = date(2026, 12, 11)
 
@@ -74,12 +74,37 @@ def test_graduation_window():
     assert status(check(jd(graduation_from="2029-01")), "Graduation") == "pass"
 
 
+def reason(result, name):
+    return next(c for c in result["checks"] if c["name"] == name)["reason"]
+
+
 def test_duration_against_availability():
-    # 25 May to 31 Jul is about 9.6 weeks
+    # 25 May to 31 Jul, counting both days: 68 days, 9.7 weeks
     blocked = check(jd(min_duration_weeks=12))
     assert status(blocked, "Duration") == "block"
-    assert "about 10 weeks" in next(c for c in blocked["checks"] if c["name"] == "Duration")["reason"]
+    assert "available 9.7 weeks" in reason(blocked, "Duration")
     assert status(check(jd(min_duration_weeks=8)), "Duration") == "pass"
+
+
+def test_a_few_days_short_is_worth_checking_not_blocked():
+    # 10 May to 30 Jul is 82 days: 11.7 weeks, 2 days short of 12
+    me = {**ME, "availableFrom": "2027-05-10", "availableTo": "2027-07-30"}
+    result = check(jd(min_duration_weeks=12), me)
+    assert status(result, "Duration") == "warn" and result["overall"] == "check"
+    assert "available 11.7 weeks" in reason(result, "Duration") and "2 days short" in reason(result, "Duration")
+    # Exactly 12 weeks passes
+    exact = {**ME, "availableFrom": "2027-05-10", "availableTo": "2027-08-01"}
+    assert status(check(jd(min_duration_weeks=12), exact), "Duration") == "pass"
+    assert "available 12 weeks" in reason(check(jd(min_duration_weeks=12), exact), "Duration")
+
+
+def test_a_course_length_is_not_a_year_of_study():
+    misread = jd(years_of_study=[4], quotes=[Quote(field="years_of_study", quote="Currently enrolled in a 4-year degree program")])
+    assert tidy(misread).years_of_study == []
+    assert status(check(tidy(misread)), "Year of study") == "unknown"
+    # A quote that names a year of study keeps it
+    real = jd(years_of_study=[3], quotes=[Quote(field="years_of_study", quote="3rd-year students in a 4-year degree")])
+    assert tidy(real).years_of_study == [3]
 
 
 def test_start_window_must_overlap_availability():
@@ -207,7 +232,8 @@ def test_fit_reads_a_new_description_once_and_saves_it(monkeypatch):
 
 
 def test_fit_reuses_the_saved_reading_until_the_description_changes(monkeypatch):
-    saved = {"descHash": description_hash(JD_TEXT), "profile": jd(min_duration_weeks=12).model_dump()}
+    saved = {"descHash": description_hash(JD_TEXT), "version": jd_parser.PARSER_VERSION,
+             "profile": jd(min_duration_weeks=12).model_dump()}
     fake_db(monkeypatch, user_job_tracking=[tracking_row(saved)], users=[{"eligibility_profile": ME}])
     monkeypatch.setattr(api, "parse_jd", lambda *args: pytest.fail("should use the saved reading"))
     assert client.get("/api/tracker/3/fit").json()["overall"] == "blocked"
@@ -216,6 +242,15 @@ def test_fit_reuses_the_saved_reading_until_the_description_changes(monkeypatch)
     calls = []
     monkeypatch.setattr(api, "parse_jd", lambda *args: calls.append(args) or jd())
     client.get("/api/tracker/3/fit")
+    assert len(calls) == 1
+
+
+def test_a_reading_by_an_older_parser_is_read_again(monkeypatch):
+    old = {"descHash": description_hash(JD_TEXT), "version": 1, "profile": jd(years_of_study=[4]).model_dump()}
+    fake_db(monkeypatch, user_job_tracking=[tracking_row(old)], users=[{"eligibility_profile": ME}])
+    calls = []
+    monkeypatch.setattr(api, "parse_jd", lambda *args: calls.append(args) or jd())
+    assert client.get("/api/tracker/3/fit").json()["overall"] == "eligible"
     assert len(calls) == 1
 
 

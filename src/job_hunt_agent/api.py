@@ -30,7 +30,9 @@ from job_hunt_agent.tailor_agent import tailor_cv
 from job_hunt_agent.cv_tailor.default_rules import COMPANY_TYPES, DEFAULTS_BY_KEY, check_params, is_edited, missing_defaults
 from job_hunt_agent.cv_tailor.eligibility import check_eligibility, clean_profile
 from job_hunt_agent.cv_tailor.facts import find_facts
+from job_hunt_agent.cv_tailor.jd_parser import PARSER_VERSION as JD_PARSER_VERSION
 from job_hunt_agent.cv_tailor.jd_parser import JDProfile, description_hash, parse_jd
+from job_hunt_agent.cv_tailor.jd_parser import tidy as tidy_jd_profile
 from job_hunt_agent.cv_tailor.jd_parser import model_name as jd_model_name
 from job_hunt_agent.cv_tailor.pipeline import PIPELINE as TAILOR_PIPELINE, RunContext, initial_trace, run_pipeline
 from job_hunt_agent.cv_tailor.state import TailorState
@@ -1824,16 +1826,18 @@ def job_text(row: dict) -> tuple[str, str, str]:
 
 
 def saved_jd_profile(row: dict, description: str) -> JDProfile | None:
-    """The saved reading of the description, if it was read from this exact text."""
+    """The saved reading of the description, if it was read from this exact
+    text by the current parser version (an older one is read again)."""
     saved = row.get("jd_profile") or {}
-    if saved.get("descHash") != description_hash(description):
+    if saved.get("descHash") != description_hash(description) or saved.get("version") != JD_PARSER_VERSION:
         return None
-    return JDProfile.model_validate(saved["profile"])
+    return tidy_jd_profile(JDProfile.model_validate(saved["profile"]))
 
 
 def save_jd_profile(uid: int, tracking_id: int, description: str, profile: JDProfile) -> None:
     supabase.table("user_job_tracking").update({"jd_profile": {
         "descHash": description_hash(description),
+        "version": JD_PARSER_VERSION,
         "model": jd_model_name(),
         "parsedAt": datetime.now(timezone.utc).isoformat(),
         "profile": profile.model_dump(),

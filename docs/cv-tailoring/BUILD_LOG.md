@@ -652,3 +652,21 @@ Second run (with your availability, which also made the fit check **block** the 
 **Files changed**: `migrations/014_upload_cv_structure.sql` (new); `cv_tailor/pipeline.py` (`read_cv`), `state.py`; `api.py` (start from, reading and saving the job's CV, clearing it on upload/delete); `extract_agent.py` (metered); `TailorRun.jsx`, `Drawer.jsx`, `v2.css`; `tests/test_pipeline.py` (6 new tests).
 
 **What I learned**: before tailoring, ask *what's being tailored*. The input matters as much as the steps. And when something expensive (reading a PDF with an AI call) has to happen, do it once and keep the result next to the thing it came from, cleared when that thing changes.
+
+### Fit check fixes after real use (11 Dec 2026)
+
+**Why**: a real JD was blocked for two wrong reasons (and one right one).
+
+| Card said | What was wrong | Fix |
+| --- | --- | --- |
+| ✗ Year of study: "Wants Year 4 students", quoting "Currently enrolled in a **4-year degree program**" | The AI read a **course length** as a year of study | Prompt: a course length isn't a year of study. **Code:** if the quote names a course length ("4-year degree") and no year of study ("Year 3", "final year"), the year requirement is dropped |
+| ✗ Duration: "Needs at least 12 weeks. You're available **about 12 weeks**" | 10 May to 30 Jul is 82 days counting both ends (11.7 weeks); the check counted 81 days, then rounded the display to "12", contradicting its own ✗ | Count both end days, show one decimal ("11.7 weeks"), and if you're less than a week short it's **Check this** ("2 days short"), not Blocked |
+| ✗ Start date: "Starts Nov 2026 to Jan 2027" | Nothing: the JD says so, and you're available from May 2027 | — |
+
+Saved JD readings now carry a **parser version**. Bumping it (now 2) makes every older saved reading get read again, so a fixed prompt reaches jobs that were already checked.
+
+**What I learned**
+- **A code check behind the prompt.** The prompt fix makes the mistake rare; the course-length check makes it harmless, even when the AI gets it wrong again.
+- **Never round a number next to a verdict it contradicts.** "About 12 weeks" next to "needs 12" reads as a bug, even when the maths is right underneath.
+- **Hard cut-offs need a margin.** Two days short of a minimum is a question for the recruiter, not a no.
+- **Cached AI answers need a version**, or fixing the prompt doesn't fix anything already saved.
