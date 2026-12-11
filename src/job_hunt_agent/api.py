@@ -12,6 +12,7 @@ from html import unescape
 from pathlib import Path
 from urllib.parse import urlparse
 from datetime import date, datetime, timedelta, timezone
+from typing import Literal
 
 import requests
 from bs4 import BeautifulSoup
@@ -542,6 +543,8 @@ def reshape_tracker_row(row: dict, locked: bool = False, ctx: CheckContext | Non
         "bullets": bullets,
         # Only whether each file exists: the link is made on click (see tracker_file_link)
         "hasMyUpload": bool(row.get("my_upload_path")),
+        # Only a PDF can be read, e.g. to start tailoring another job from it
+        "myUploadIsPdf": (row.get("my_upload_path") or "").lower().endswith(".pdf"),
         "hasCoverLetter": bool(row.get("cover_letter_path")),
         "submittedAt": submitted_at_of(events),
         "history": history,
@@ -864,7 +867,10 @@ async def upload_my_cv(tracking_id: int, file: UploadFile = File(...), kind: str
     old_path = rows[0].get(column)
     path = f"{uid}/{folder}/{job_id}.{ext}"
     supabase.storage.from_("resumes").upload(path, contents, {"content-type": content_type, "upsert": "true"})
-    supabase.table("user_job_tracking").update({column: path}).eq("tracking_id", tracking_id).eq("user_id", uid).execute()
+    changes = {column: path}
+    if kind == "cv":
+        changes["upload_cv_structure"] = None  # read again when a run next starts from it
+    supabase.table("user_job_tracking").update(changes).eq("tracking_id", tracking_id).eq("user_id", uid).execute()
     if old_path and old_path != path:
         # Replacing a .pdf with a .docx (or the other way) saved under a new name: drop the old file
         try:
@@ -911,7 +917,10 @@ def delete_my_cv(tracking_id: int, kind: str = "cv"):
     path = rows[0].get(column)
     if path:
         supabase.storage.from_("resumes").remove([path])
-    supabase.table("user_job_tracking").update({column: None}).eq("tracking_id", tracking_id).eq("user_id", uid).execute()
+    changes = {column: None}
+    if kind == "cv":
+        changes["upload_cv_structure"] = None
+    supabase.table("user_job_tracking").update(changes).eq("tracking_id", tracking_id).eq("user_id", uid).execute()
     return {"status": "deleted"}
 
 def track_job_for_user(uid: int, job_id: str, tab_id: int) -> str:
@@ -1890,7 +1899,8 @@ RUN_STALE_MINUTES = 10
 def load_run_row(uid: int, tracking_id: int) -> dict:
     rows = (
         supabase.table("user_job_tracking")
-        .select("tracking_id, tailor_run, jd_profile, overrides, jobs(job_title, employer_name, job_description)")
+        .select("tracking_id, tailor_run, jd_profile, overrides, my_upload_path, upload_cv_structure, "
+                "jobs(job_title, employer_name, job_description)")
         .eq("tracking_id", tracking_id)
         .eq("user_id", uid)
         .execute()
@@ -1956,8 +1966,19 @@ def run_and_save(uid: int, tracking_id: int, run: dict) -> None:
         description, title, employer = job_text(row)
         user_rows = supabase.table("users").select("cv_structure, eligibility_profile").eq("user_id", uid).execute().data
         user = user_rows[0] if user_rows else {}
+        from_job = run.get("startFrom") == "job"
+        if from_job:
+            # A job's uploaded CV (this job's or another's). Read before: use
+            # that. Not yet: hand the file to the read_cv step
+            source_id = run["sourceTrackingId"]
+            source = row if source_id == tracking_id else load_run_row(uid, source_id)
+            cv = source.get("upload_cv_structure") or {}
+            cv_pdf = None if cv else supabase.storage.from_(RESUME_BUCKET).download(source["my_upload_path"])
+        else:
+            cv, cv_pdf = user.get("cv_structure") or {}, None
         state = TailorState(
-            run_id=run["runId"], tracking_id=tracking_id, cv=user.get("cv_structure") or {},
+            run_id=run["runId"], tracking_id=tracking_id, cv=cv,
+            cv_source="job" if from_job else "master", cv_label=run.get("sourceLabel") or "", cv_pdf=cv_pdf,
             jd_text=description, job_title=title, employer=employer,
             me=user.get("eligibility_profile") or {}, tailor_anyway=run["tailorAnyway"],
             jd_profile=saved_jd_profile(row, description),
@@ -1973,6 +1994,10 @@ def run_and_save(uid: int, tracking_id: int, run: dict) -> None:
         state = run_pipeline(state, TAILOR_PIPELINE, ctx)
         if state.jd_profile_is_new:
             save_jd_profile(uid, tracking_id, description, state.jd_profile)
+        if state.cv_is_new:
+            # Saved on the job the CV belongs to, so every job reusing it reads it once
+            supabase.table("user_job_tracking").update({"upload_cv_structure": state.cv}).eq(
+                "tracking_id", run["sourceTrackingId"]).eq("user_id", uid).execute()
         for fact_id, vector in state.new_fact_embeddings.items():
             supabase.table("fact_bank").update({"embedding": vector}).eq("fact_id", fact_id).eq("user_id", uid).execute()
 
@@ -1985,7 +2010,8 @@ def run_and_save(uid: int, tracking_id: int, run: dict) -> None:
             nodes=ctx.trace,
             usage={"llmCalls": used.calls, "tokensIn": used.tokens_in, "tokensOut": used.tokens_out},
             result={"suggestions": state.suggestions, "eligibility": state.eligibility,
-                    "evidence": state.evidence, "fit": state.fit, "plan": state.plan},
+                    "evidence": state.evidence, "fit": state.fit, "plan": state.plan,
+                    "cvSource": state.cv_source},
         )
     except Exception as e:
         print(f"Tailoring run {run['runId']} failed: {e}")
@@ -1996,6 +2022,10 @@ def run_and_save(uid: int, tracking_id: int, run: dict) -> None:
 
 class StartRunBody(BaseModel):
     tailorAnyway: bool = False
+    # "master": the CV on My CV. "job": the CV uploaded for a tracked job (My
+    # Uploads): this one, or another, e.g. last month's Agoda CV for Shopee
+    startFrom: Literal["master", "job"] = "master"
+    sourceTrackingId: int | None = None  # which job's CV (default: this job)
 
 
 @app.post("/api/tracker/{tracking_id}/tailor-run")
@@ -2008,9 +2038,21 @@ def start_tailor_run(tracking_id: int, body: StartRunBody, background_tasks: Bac
     current = run_view(row.get("tailor_run"), now)
     if current and current["status"] in ("queued", "running"):
         raise HTTPException(status_code=409, detail="This job is already being tailored.")
-    user_rows = supabase.table("users").select("cv_structure").eq("user_id", uid).execute().data
-    if not (user_rows and user_rows[0].get("cv_structure")):
-        raise HTTPException(status_code=400, detail="Upload your CV on the My CV page first.")
+    source_id, source_label = None, None
+    if body.startFrom == "job":
+        source_id = body.sourceTrackingId or tracking_id
+        source = row if source_id == tracking_id else load_run_row(uid, source_id)
+        path = source.get("my_upload_path") or ""
+        if not path:
+            raise HTTPException(status_code=400, detail="That job has no uploaded CV. Upload one in My Uploads first.")
+        if not path.lower().endswith(".pdf"):
+            raise HTTPException(status_code=400, detail="Tailoring can only read a PDF. Upload that job's CV as a PDF.")
+        _, title, employer = job_text(source)
+        source_label = f"{employer} · {title}"
+    else:
+        user_rows = supabase.table("users").select("cv_structure").eq("user_id", uid).execute().data
+        if not (user_rows and user_rows[0].get("cv_structure")):
+            raise HTTPException(status_code=400, detail="Upload your CV on the My CV page first.")
     if not job_text(row)[0]:
         raise HTTPException(status_code=400, detail="This job has no description to tailor against. Use Edit job to add one.")
 
@@ -2018,6 +2060,9 @@ def start_tailor_run(tracking_id: int, body: StartRunBody, background_tasks: Bac
         "runId": uuid.uuid4().hex,
         "status": "queued",
         "tailorAnyway": body.tailorAnyway,
+        "startFrom": body.startFrom,
+        "sourceTrackingId": source_id,
+        "sourceLabel": source_label,
         "startedAt": now.isoformat(),
         "finishedAt": None,
         "currentNode": None,

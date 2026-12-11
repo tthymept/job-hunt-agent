@@ -483,6 +483,7 @@ export default function App() {
       <div className="overlay" onClick={() => setDrawerJob(null)} />
       <Drawer
         job={drawerJob}
+        jobs={jobs}
         tab={drawerTab}
         onTabChange={setDrawerTab}
         tabs={tabs}

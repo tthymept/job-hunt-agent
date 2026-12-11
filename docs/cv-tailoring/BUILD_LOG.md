@@ -632,3 +632,23 @@ Second run (with your availability, which also made the fit check **block** the 
 **Also**: the header rule counted "&" as a word, so "Back-End & AI Engineering" was called too long. "&" and "and" no longer count.
 
 **What I learned**: a result can be correct and still useless if it isn't explained. Labels that are obvious to the person who built it ("Tier B", "must", "#27") mean nothing to the person using it. Say what it is, in plain words, where it's shown.
+
+---
+
+## Step 8b: Start from any job's CV (11 Dec 2026)
+
+**Status**: built and tested, not yet tried in the browser. To use it: run `migrations/014_upload_cv_structure.sql`.
+
+**Why**: you asked what tailoring is based on. It was always your **master CV** (My CV), plus facts, rules and About me. The CV and cover letter in a job's *My Uploads* were stored files only, never read. Your behaviour spec says you never start from scratch: you take the closest previous CV and tailor that (e.g. Agoda's CV for Shopee). So a run should be able to start from a CV you've already made for **any** job, not only the one you're tailoring.
+
+**What we built**
+- A **"Start from"** dropdown next to **Tailor my CV**: *My master CV*, then every tracked job with an uploaded CV ("This job's uploaded CV" first, then e.g. "CV uploaded for Agoda · AI Engineer Intern"). Word files are listed but can't be picked.
+- A new first pipeline step, **"Reading your CV"** (`read_cv`). For the master CV it does nothing. For a job's CV it reads the PDF once, with the same extraction as My CV, and saves the result in `user_job_tracking.upload_cv_structure` **on the job the CV belongs to**, so reusing the Agoda CV for several jobs reads it once. Uploading a new CV file or deleting it clears it.
+- Only PDFs can be read; a Word file gets a clear message. Starting from a job's CV doesn't need a master CV at all.
+- The result says "Tailored from your master CV" or "…the CV uploaded for Agoda · AI Engineer Intern".
+- CV extraction now uses the same retries and run budget as every other Gemini call.
+- The cover letter is still not read: it doesn't affect the CV. A cover-letter feature could use it later, with the gap hints from step 7.
+
+**Files changed**: `migrations/014_upload_cv_structure.sql` (new); `cv_tailor/pipeline.py` (`read_cv`), `state.py`; `api.py` (start from, reading and saving the job's CV, clearing it on upload/delete); `extract_agent.py` (metered); `TailorRun.jsx`, `Drawer.jsx`, `v2.css`; `tests/test_pipeline.py` (6 new tests).
+
+**What I learned**: before tailoring, ask *what's being tailored*. The input matters as much as the steps. And when something expensive (reading a PDF with an AI call) has to happen, do it once and keep the result next to the thing it came from, cleared when that thing changes.

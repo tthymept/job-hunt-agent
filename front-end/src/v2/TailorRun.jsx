@@ -147,7 +147,10 @@ function HowItWasMade({ run }) {
 
 // The new tailoring: a run of steps on the server, shown as it goes.
 // held: the fit check blocked this job and the user hasn't chosen to go on.
-export default function TailorRun({ trackingId, held, tailorAnyway, onTailorAnyway }) {
+// cvSources: tracked jobs with a CV in My Uploads, which a run can start from
+// instead of the master CV: [{trackingId, label, pdf, current}]
+export default function TailorRun({ trackingId, cvSources = [], held, tailorAnyway, onTailorAnyway }) {
+  const [startFrom, setStartFrom] = useState('master') // 'master', or the tracking id of the job whose CV to use
   const [run, setRun] = useState(undefined) // undefined while loading, null when never run
   const [error, setError] = useState(null)
   const [starting, setStarting] = useState(false)
@@ -181,7 +184,9 @@ export default function TailorRun({ trackingId, held, tailorAnyway, onTailorAnyw
       const res = await apiFetch(`/api/tracker/${trackingId}/tailor-run`, {
         method: 'POST',
         headers: JSON_HEADERS,
-        body: JSON.stringify({ tailorAnyway }),
+        body: JSON.stringify(startFrom === 'master'
+          ? { tailorAnyway, startFrom: 'master' }
+          : { tailorAnyway, startFrom: 'job', sourceTrackingId: Number(startFrom) }),
       })
       setRun((await readResult(res, 'Could not start tailoring.')).run)
     } catch (err) {
@@ -198,6 +203,19 @@ export default function TailorRun({ trackingId, held, tailorAnyway, onTailorAnyw
 
   return (
     <div className="tailor-run">
+      {cvSources.length > 0 && (
+        <div className="run-start-from">
+          <label className="fit-note" htmlFor={`start-from-${trackingId}`}>Start from</label>
+          <select id={`start-from-${trackingId}`} value={startFrom} onChange={e => setStartFrom(e.target.value)}>
+            <option value="master">My master CV</option>
+            {cvSources.map(s => (
+              <option key={s.trackingId} value={s.trackingId} disabled={!s.pdf}>
+                {s.current ? "This job's uploaded CV" : `CV uploaded for ${s.label}`}{s.pdf ? '' : ' (Word file: upload a PDF to use it)'}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
       <div className="run-actions">
         {held ? (
           <button className="btn sm" title="The fit check found a blocker" onClick={onTailorAnyway}>Tailor anyway</button>
@@ -217,6 +235,11 @@ export default function TailorRun({ trackingId, held, tailorAnyway, onTailorAnyw
         <>
           <Steps nodes={run.nodes} />
           {stoppedMessage(run.stoppedReason) && <p className="run-stopped">{stoppedMessage(run.stoppedReason)}</p>}
+          {run.status === 'done' && run.startFrom && (
+            <p className="fit-note">
+              Tailored from {run.startFrom === 'job' ? `the CV uploaded for ${run.sourceLabel}` : 'your master CV'}.
+            </p>
+          )}
           {run.status === 'done' && <RequirementsMatch evidence={run.result?.evidence} fit={run.result?.fit} />}
           {/* Runs from step 8 on have a plan; older runs had suggested bullets */}
           {run.status === 'done' && run.result?.plan && <Plan plan={run.result.plan} />}

@@ -14,7 +14,10 @@ from job_hunt_agent.cv_tailor.jd_parser import JDProfile
 class TailorState(BaseModel):
     run_id: str
     tracking_id: int
-    cv: dict                                # the master CV (sections -> entries -> bullets)
+    cv: dict                                # the CV to tailor (sections -> entries -> bullets)
+    cv_source: str = "master"               # "master" (My CV) or "job" (a tracked job's uploaded CV)
+    cv_label: str = ""                      # which job, e.g. "Agoda · AI Engineer Intern"
+    cv_pdf: bytes | None = None             # that job's CV file, when it hasn't been read yet
     jd_text: str
     job_title: str = ""
     employer: str = ""
@@ -24,6 +27,7 @@ class TailorState(BaseModel):
     facts: list[dict] = []
 
     # Filled in by the steps
+    cv_is_new: bool = False                 # read_cv: read from cv_pdf in this run, so it should be saved
     jd_profile: JDProfile | None = None     # read_jd (or a saved reading passed in)
     jd_profile_is_new: bool = False         # read in this run, so it should be saved
     eligibility: dict | None = None         # check_fit

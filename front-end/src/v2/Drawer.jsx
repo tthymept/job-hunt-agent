@@ -71,7 +71,7 @@ function savedMode() {
 }
 
 // The fit check, then suggested bullets. A job the fit check blocks asks before tailoring.
-function TailoredTab({ job, generating, onGenerate }) {
+function TailoredTab({ job, jobs, generating, onGenerate }) {
   const [fit, setFit] = useState(null) // 'eligible', 'check', 'blocked' or null
   const [tailorAnyway, setTailorAnyway] = useState(false)
   const [mode, setMode] = useState(savedMode)
@@ -95,6 +95,11 @@ function TailoredTab({ job, generating, onGenerate }) {
     )
   }
   const held = fit === 'blocked' && !tailorAnyway
+  // Jobs with an uploaded CV a run can start from: this job's first, then the rest
+  const cvSources = jobs
+    .filter(j => j.hasMyUpload)
+    .map(j => ({ trackingId: j.trackingId, label: `${j.co} · ${j.title}`, pdf: j.myUploadIsPdf, current: j.trackingId === job.trackingId }))
+    .sort((a, b) => b.current - a.current)
   return (
     <>
       <FitCheck trackingId={job.trackingId} jd={job.jd} onResult={setFit} />
@@ -108,6 +113,7 @@ function TailoredTab({ job, generating, onGenerate }) {
       {mode === 'new' ? (
         <TailorRun
           trackingId={job.trackingId}
+          cvSources={cvSources}
           held={held}
           tailorAnyway={tailorAnyway}
           onTailorAnyway={() => setTailorAnyway(true)}
@@ -140,7 +146,8 @@ function TailoredTab({ job, generating, onGenerate }) {
 
 // tab / onTabChange: which tab is showing ('details', 'progress' or 'cv'). App
 // keeps it, so the note under a status in the table can open a job on Progress.
-export default function Drawer({ job, tab = 'details', onTabChange, tabs = [], onMoveJob, onClose, onGenerate, onEdit, onStageChange, onNotesChange, generating }) {
+// jobs: every tracked job, so tailoring can start from another job's uploaded CV
+export default function Drawer({ job, jobs = [], tab = 'details', onTabChange, tabs = [], onMoveJob, onClose, onGenerate, onEdit, onStageChange, onNotesChange, generating }) {
   // Jobs opened from Explore are flagged readOnly: no tabs, CV suggestions or editing
   const readOnly = job?.readOnly
   const shownTab = readOnly ? 'details' : tab
@@ -182,7 +189,7 @@ export default function Drawer({ job, tab = 'details', onTabChange, tabs = [], o
         {job && shownTab === 'details' && <DetailsTab job={job} tabs={tabs} readOnly={readOnly} onMoveJob={onMoveJob} />}
         {job && shownTab === 'progress' && <Progress job={job} onStageChange={onStageChange} onNotesChange={onNotesChange} />}
         {/* key: another job starts with its own fit check and no "tailor anyway" */}
-        {job && shownTab === 'cv' && <TailoredTab key={job.trackingId} job={job} generating={generating} onGenerate={onGenerate} />}
+        {job && shownTab === 'cv' && <TailoredTab key={job.trackingId} job={job} jobs={jobs} generating={generating} onGenerate={onGenerate} />}
       </div>
       <div className="drawer-foot">
         <button className="btn" disabled={!job?.applyLink} onClick={() => job?.applyLink && window.open(job.applyLink, '_blank')}>

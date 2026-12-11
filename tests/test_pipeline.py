@@ -234,10 +234,14 @@ NOW = datetime(2026, 12, 11, 12, 0, tzinfo=timezone.utc)
 
 class FakeTable:
     def __init__(self, db, name):
-        self.db, self.name, self.updating = db, name, None
+        self.db, self.name, self.updating, self.filters = db, name, None, {}
 
     def __getattr__(self, method):
         return lambda *args, **kwargs: self
+
+    def eq(self, column, value):
+        self.filters[column] = value
+        return self
 
     def update(self, changes):
         self.updating = changes
@@ -247,20 +251,25 @@ class FakeTable:
         if self.updating is not None:
             # A snapshot, like the real database: the run dict keeps changing after a save
             self.db.updates.append((self.name, copy.deepcopy(self.updating)))
+            self.db.update_filters.append(dict(self.filters))
             if self.name == "user_job_tracking":
                 self.db.tables[self.name][0].update(self.updating)
         return SimpleNamespace(data=self.db.tables.get(self.name, []))
 
 
-def fake_db(monkeypatch, run=None, cv=True, description="A JD"):
-    db = SimpleNamespace(updates=[], tables={
+def fake_db(monkeypatch, run=None, cv=True, description="A JD", upload_path=None, upload_structure=None):
+    db = SimpleNamespace(updates=[], update_filters=[], downloads=[], tables={
         "user_job_tracking": [{
             "tracking_id": 3, "tailor_run": run, "jd_profile": None, "overrides": {},
+            "my_upload_path": upload_path, "upload_cv_structure": upload_structure,
             "jobs": {"job_title": "Data Intern", "employer_name": "Acme", "job_description": description},
         }],
         "users": [{"cv_structure": {"sections": []} if cv else None, "eligibility_profile": {}}],
     })
     monkeypatch.setattr(api.supabase, "table", lambda name: FakeTable(db, name))
+    bucket = SimpleNamespace(download=lambda path: db.downloads.append(path) or b"%PDF job cv",
+                             upload=lambda *a, **k: None, remove=lambda *a, **k: None)
+    monkeypatch.setattr(api.supabase.storage, "from_", lambda name: bucket)
     monkeypatch.setattr(api, "APP_ACCESS_KEY", "")
     return db
 
@@ -275,7 +284,7 @@ def test_starting_a_run_saves_it_queued_and_runs_it_in_the_background(monkeypatc
     monkeypatch.setattr(api, "execute_run", lambda uid, tid, run: started.append((tid, run["runId"])))
     res = client.post("/api/tracker/3/tailor-run", json={"tailorAnyway": True}).json()["run"]
     assert res["status"] == "queued" and res["tailorAnyway"] is True
-    assert [n["node"] for n in res["nodes"]] == ["read_jd", "check_fit", "map_evidence", "plan_changes", "verify_plan"]
+    assert [n["node"] for n in res["nodes"]] == ["read_cv", "read_jd", "check_fit", "map_evidence", "plan_changes", "verify_plan"]
     assert {n["status"] for n in res["nodes"]} == {"pending"}
     assert started == [(3, res["runId"])]
 
@@ -343,3 +352,90 @@ def test_execute_run_saves_a_failure_instead_of_raising(monkeypatch):
     api.execute_run(1, 3, run)
     final = [u["tailor_run"] for t, u in db.updates if "tailor_run" in u][-1]
     assert final["status"] == "failed" and "database down" in final["stoppedReason"]
+
+
+# ---------------------------------------------------------------------------
+# starting from this job's uploaded CV
+# ---------------------------------------------------------------------------
+JOB_CV = {"sections": [{"title": "Experience", "entries": [{"heading": "Job CV", "bullets": ["Built 3 things"]}]}]}
+
+
+def test_read_cv_uses_the_cv_it_has_or_reads_the_file_once(monkeypatch):
+    ctx = RunContext(rules=CheckContext())
+    ctx.trace = [{"node": "read_cv"}]
+    ctx._entry = ctx.trace[0]
+    state = pipeline.read_cv(make_state(cv=JOB_CV), ctx)
+    assert state.cv_is_new is False and ctx.trace[0]["note"] == "Your master CV"
+
+    read = []
+    monkeypatch.setattr(pipeline, "extract_cv_structure", lambda pdf: read.append(pdf) or JOB_CV)
+    state = pipeline.read_cv(make_state(cv={}, cv_source="job", cv_label="Agoda · AI Engineer", cv_pdf=b"%PDF"), ctx)
+    assert read == [b"%PDF"] and state.cv == JOB_CV and state.cv_is_new
+    assert ctx.trace[0]["note"] == "Read the CV uploaded for Agoda · AI Engineer: 1 sections, 1 lines"
+
+    with pytest.raises(ValueError):
+        pipeline.read_cv(make_state(cv={}), ctx)
+
+
+def test_starting_from_a_job_cv_needs_a_pdf(monkeypatch):
+    monkeypatch.setattr(api, "execute_run", lambda *a: None)
+    fake_db(monkeypatch)
+    assert client.post("/api/tracker/3/tailor-run", json={"startFrom": "job"}).status_code == 400
+    fake_db(monkeypatch, upload_path="1/tailored/job.docx")
+    res = client.post("/api/tracker/3/tailor-run", json={"startFrom": "job"})
+    assert res.status_code == 400 and "PDF" in res.json()["detail"]
+    # No master CV needed when starting from a job's CV; this job's is the default
+    fake_db(monkeypatch, cv=False, upload_path="1/tailored/job.pdf")
+    run = client.post("/api/tracker/3/tailor-run", json={"startFrom": "job"}).json()["run"]
+    assert (run["startFrom"], run["sourceTrackingId"], run["sourceLabel"]) == ("job", 3, "Acme · Data Intern")
+
+
+def test_another_jobs_cv_can_be_the_starting_point(monkeypatch):
+    # e.g. last month's Agoda CV, to tailor for Shopee
+    monkeypatch.setattr(api, "execute_run", lambda *a: None)
+    fake_db(monkeypatch, upload_path="1/tailored/agoda.pdf")
+    run = client.post("/api/tracker/3/tailor-run", json={"startFrom": "job", "sourceTrackingId": 7}).json()["run"]
+    assert run["sourceTrackingId"] == 7
+
+
+def run_from_upload(monkeypatch, db, source_id=3):
+    seen = {}
+
+    def capture(state, ctx):
+        seen.update(cv=state.cv, pdf=state.cv_pdf, source=state.cv_source)
+        if not state.cv:
+            state.cv, state.cv_is_new = JOB_CV, True
+
+    monkeypatch.setattr(api, "run_rules", lambda uid: (CheckContext(), []))
+    monkeypatch.setattr(api, "TAILOR_PIPELINE", [step("read_cv", capture)])
+    run = {"runId": "r", "status": "queued", "tailorAnyway": False, "startFrom": "job", "sourceTrackingId": source_id,
+           "sourceLabel": "Agoda · AI Engineer", "startedAt": NOW.isoformat(), "nodes": []}
+    api.execute_run(1, 3, run)
+    return seen
+
+
+def test_a_job_cv_not_read_yet_is_downloaded_then_saved(monkeypatch):
+    db = fake_db(monkeypatch, upload_path="1/tailored/job.pdf")
+    seen = run_from_upload(monkeypatch, db, source_id=7)
+    assert db.downloads == ["1/tailored/job.pdf"] and seen["pdf"] == b"%PDF job cv" and seen["source"] == "job"
+    # Saved on the job the CV belongs to, not the one being tailored
+    [saved_on] = [f for (t, u), f in zip(db.updates, db.update_filters) if u.get("upload_cv_structure") == JOB_CV]
+    assert saved_on["tracking_id"] == 7
+
+
+def test_a_job_cv_read_before_is_not_downloaded_again(monkeypatch):
+    db = fake_db(monkeypatch, upload_path="1/tailored/job.pdf", upload_structure=JOB_CV)
+    seen = run_from_upload(monkeypatch, db)
+    assert db.downloads == [] and seen["cv"] == JOB_CV
+    assert not any("upload_cv_structure" in u for t, u in db.updates)
+
+
+def test_a_new_cv_upload_or_delete_forgets_what_was_read(monkeypatch):
+    db = fake_db(monkeypatch, upload_path="1/tailored/job.pdf", upload_structure=JOB_CV)
+    db.tables["user_job_tracking"][0]["job_id"] = "job"
+    files = {"file": ("cv.pdf", b"%PDF-1.4 new", "application/pdf")}
+    assert client.post("/api/tracker/3/upload?kind=cv", files=files).status_code == 200
+    assert client.delete("/api/tracker/3/upload?kind=cv").status_code == 200
+    assert client.post("/api/tracker/3/upload?kind=cover_letter", files=files).status_code == 200
+    cleared = [u for t, u in db.updates if "upload_cv_structure" in u]
+    assert len(cleared) == 2 and all(u["upload_cv_structure"] is None for u in cleared)

@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from job_hunt_agent import tailor_agent
+from job_hunt_agent.extract_agent import extract_cv_structure
 from job_hunt_agent.cv_tailor.eligibility import check_eligibility
 from job_hunt_agent.cv_tailor.embeddings import embed_texts
 from job_hunt_agent.cv_tailor.evidence import check_evidence, fit_score, map_with_agent, requirements_to_map
@@ -78,6 +79,22 @@ Node = Callable[[TailorState, RunContext], TailorState]
 # ---------------------------------------------------------------------------
 # THE STEPS
 # ---------------------------------------------------------------------------
+def read_cv(state: TailorState, ctx: RunContext) -> TailorState:
+    """The CV to tailor. The master CV and a job's CV read before are already
+    in the state; a job's CV not read yet is read here, once (extract_agent)."""
+    if state.cv:
+        ctx.note("Your master CV" if state.cv_source == "master"
+                 else f"The CV uploaded for {state.cv_label} (read before)")
+        return state
+    if not state.cv_pdf:
+        raise ValueError("No CV to tailor")
+    state.cv = extract_cv_structure(state.cv_pdf)
+    state.cv_is_new = True
+    bullets = sum(len(e.get("bullets") or []) for s in state.cv.get("sections", []) for e in s.get("entries", []))
+    ctx.note(f"Read the CV uploaded for {state.cv_label}: {len(state.cv.get('sections', []))} sections, {bullets} lines")
+    return state
+
+
 def read_jd(state: TailorState, ctx: RunContext) -> TailorState:
     if state.jd_profile is not None:
         ctx.note("Used the saved reading of this description")
@@ -184,6 +201,7 @@ def check_rules(state: TailorState, ctx: RunContext) -> TailorState:
 
 
 LABELS = {
+    "read_cv": "Reading your CV",
     "read_jd": "Reading the job description",
     "check_fit": "Checking eligibility",
     "map_evidence": "Matching your facts",
@@ -200,7 +218,7 @@ PIPELINE_V1: list[Node] = [read_jd, check_fit, write_suggestions, check_rules]
 PIPELINE_V2: list[Node] = [read_jd, check_fit, map_evidence, write_suggestions, check_rules]
 # Version 3 (step 8): the planner replaces the classic writer. About 1 call
 # instead of one per CV entry.
-PIPELINE_V3: list[Node] = [read_jd, check_fit, map_evidence, plan_changes, verify_plan]
+PIPELINE_V3: list[Node] = [read_cv, read_jd, check_fit, map_evidence, plan_changes, verify_plan]
 # What the app runs
 PIPELINE = PIPELINE_V3
 

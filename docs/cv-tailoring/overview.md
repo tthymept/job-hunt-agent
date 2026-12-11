@@ -137,7 +137,7 @@ Guests see that the feature exists, but facts, rules, runs and change lists are 
 
 ## Data model (new tables)
 
-Migration numbers are set when each step is built. The rule: a **table** for lists of items that other data points at or that keep growing; a **column** for data that's small and saved as one piece. That keeps the whole upgrade to **2 new tables** (plus 6 columns).
+Migration numbers are set when each step is built. The rule: a **table** for lists of items that other data points at or that keep growing; a **column** for data that's small and saved as one piece. That keeps the whole upgrade to **2 new tables** (plus 7 columns).
 
 | Where | Type | Step | Holds |
 | --- | --- | --- | --- |
@@ -145,6 +145,7 @@ Migration numbers are set when each step is built. The rule: a **table** for lis
 | `users.rules` | column (JSON list) | 4 | the user's rules: hard/soft, scope, text, `check_fn`, params, source default/user/learned, active. From step 13 also proposed rules waiting for approval. |
 | `users.eligibility_profile` | column | 5 | year, graduation, availability, locations, work authorisation |
 | `user_job_tracking.jd_profile` | column | 5 | the parsed JD for this job, with the hash of the description it came from |
+| `user_job_tracking.upload_cv_structure` | column | 8b | what was read from the CV uploaded for a job, so it's read once, whichever job reuses it |
 | `user_job_tracking.tailor_run` | column | 6 | the latest tailoring run for this job: status, current node, state, trace, tokens, timings |
 | `fact_bank.embedding` | column | 7 | the fact's embedding, for fact search |
 | `cv_feedback_events` | table | 9 | each accept / edit / reject: generated text, final text, reason tag, change (from step 13 also its embedding) |
@@ -162,6 +163,7 @@ Migration numbers are set when each step is built. The rule: a **table** for lis
 | 6 | [Pipeline skeleton + runs](steps/06-pipeline-skeleton.md) | Orchestration, state, tracing, background runs | Built: run migration 012 |
 | 7 | [Evidence mapper agent](steps/07-evidence-mapper.md) | Tool calling, the agent loop, step caps | Built: run migration 013 |
 | 8 | [Planner + change list](steps/08-planner.md) | Planning with a budget, code-validated output | Built |
+| 8b | Start from any job's CV (see the [build log](BUILD_LOG.md#step-8b-start-from-any-jobs-cv-11-dec-2026)) | Choosing the input, reading a file once | Built: run migration 014 |
 | 9 | [Human review + feedback capture](steps/09-human-review.md) | Human in the loop, capturing signal | Not started |
 | 10 | [Writer with tools](steps/10-writer-agent.md) | Self-correction with tools vs an LLM critic | Not started |
 | 11 | [Port to LangGraph](steps/11-langgraph-port.md) | What a framework buys you: graph, interrupts, checkpoints | Not started |

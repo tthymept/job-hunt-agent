@@ -26,7 +26,7 @@ Make the change list interactive: **Accept / Edit / Reject** each change, with a
 
 | Where | Change |
 | --- | --- |
-| `migrations/014_cv_feedback_events.sql` | table + RLS |
+| `migrations/015_cv_feedback_events.sql` | table + RLS |
 | `api.py` | `PUT /api/tracker/{id}/tailor-run/changes/{change_id}` (`{action, finalText, reasonTag}`), `GET /api/tracker/{id}/tailor-run/final-cv` |
 | `cv_tailor/review.py` | apply decisions to the CV and save events |
 | `Drawer.jsx` | buttons on the change cards, edit mode with live checks, reason chips, an "x of y reviewed" counter, and a **Final CV** section |

@@ -30,9 +30,13 @@ from google import genai
 from google.genai import types
 from supabase import create_client
 
+from job_hunt_agent.cv_tailor.llm import MeteredClient
+
 load_dotenv()
 
-gemini_client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+# Metered: retried while Gemini is rate limited, and counted against the
+# budget when a tailoring run reads a CV (cv_tailor/llm.py)
+gemini_client = MeteredClient(genai.Client(api_key=os.environ["GEMINI_API_KEY"]))
 supabase = create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_SERVICE_KEY"])
 
 # NOTE: run these once against your users table before using the functions below:

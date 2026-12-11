@@ -786,3 +786,6 @@ th.c-move .th-sort:hover{background:var(--hover);}
 .plan-summary{font-size:12.5px;font-weight:400;color:var(--sub);margin-top:2px;}
 .change-facts summary{cursor:pointer;}
 .change-facts ul{margin:4px 0 0;padding-left:18px;}
+.run-start-from{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:-4px 0 10px;}
+.run-start-from .fit-note{margin:0;}
+.run-start-from select{max-width:100%;height:32px;font-size:13px;}
