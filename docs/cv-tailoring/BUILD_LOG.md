@@ -364,3 +364,54 @@ Final run: 16 facts, 0 dropped, about 2,700 tokens. Every fact read correctly.
 - Choosing between a table and a column depends on **how the data is used** (pointed at? growing? edited one item at a time?), not on how much there is.
 - **Changing a schema is cheapest before the migration runs.** After that, it means moving data too.
 - `fact_bank` stays a table: later steps point at single facts ("this rewrite uses fact #12"), and the database blocks duplicate facts for free.
+
+---
+
+## Step 5: JD parser + eligibility gate (11 Dec 2026)
+
+**Status**: built and tested. To use it: run `migrations/011_jd_profile_eligibility.sql` in Supabase, fill in **My CV → About me**, then open any job's **CV** tab.
+
+**What we built**
+- **JD parser** (`cv_tailor/jd_parser.py`): one Gemini call reads a job description into fields: role, company type (the 7 types from step 4), requirements (must / nice), year of study, graduation window, minimum duration, start window, locations, work mode and work authorisation. For each field it also **quotes the JD's own words**. It's saved on the tracked job with a hash of the description, so it's only read again after you edit the JD.
+- **Eligibility gate** (`cv_tailor/eligibility.py`): **plain code, no AI**. Six checks compare the parsed JD with your About me details. Each one says *pass*, *warn* (worth checking), *block*, or *unknown* (the JD doesn't say, or you haven't filled it in). Overall: **Blocked** if any check blocks, **Check this** if any warns, else **Eligible**. "Unknown" never blocks: a JD that says nothing isn't a reason not to apply.
+- **Advice** for each blocker, from your spec's "say so plainly and suggest whether to apply anyway, and how".
+- **Fit check card** at the top of each job's CV tab: the verdict, each check with its reason and the JD quote, what the JD doesn't state, and the advice. For a **blocked** job, the Generate button becomes **Tailor anyway**, so you decide on purpose.
+- **About me** tab on My CV: year of study, graduation month, available from/to, where you can work, where you can work without a visa.
+
+| Check | Blocks when |
+| --- | --- |
+| Year of study | the JD's years (or final / penultimate year) don't include you. Final year means graduating within 12 months; penultimate means 13–24 months. |
+| Graduation | your graduation month is outside the JD's window |
+| Duration | your availability is shorter than the minimum |
+| Start date | no start date in the JD's window lets you finish the minimum duration before you're gone |
+| Location | no JD location matches a place you listed (remote always passes) |
+| Work authorisation | never blocks, only warns: it's free text, so a mismatch is worth checking, not a hard no |
+
+**Files changed**
+- `migrations/011_jd_profile_eligibility.sql` (new): `user_job_tracking.jd_profile`, `users.eligibility_profile`
+- `src/job_hunt_agent/cv_tailor/jd_parser.py`, `eligibility.py` (new); `llm.py` (`jd_parse` node)
+- `src/job_hunt_agent/api.py`: `GET /api/tracker/{id}/fit`, `GET/PUT /api/me/eligibility`
+- `front-end/src/v2/FitCheck.jsx`, `AboutMe.jsx` (new); `Drawer.jsx` (card + Tailor anyway); `CVPage.jsx` (About me tab); `v2.css`
+- `tests/test_eligibility.py` (new, 18 tests); `README.md` API table
+
+**Tried on a real Gemini call** (a made-up BI internship: "final-year students", "minimum of 12 weeks, starting between November 2026 and January 2027", Bangkok, "must be eligible to work in Thailand"; your details: Year 2, graduating May 2029, available 25 May to 31 Jul 2027)
+- The parser got every field right: company type `bi_analytics`, 6 requirements (5 must, 1 nice), final year, 12 weeks, Nov 2026 to Jan 2027, Bangkok, the work-authorisation line. Each came with the right quote.
+- The gate said **Blocked** for three reasons: "Wants final-year students. You're Year 2, graduating May 2029.", "Needs at least 12 weeks. You're available about 10 weeks.", and "Starts Nov 2026 to Jan 2027. You're available 25 May 2027 to 31 Jul 2027." Location and work authorisation passed. That's exactly the Shopee case from your spec.
+
+**What I learned**
+- **"LLM extracts, code decides" in full.** The AI turns messy wording ("penultimate-year", "3 months", "next summer") into fields. Plain code compares those fields with your details. The decision is the same every time, every reason can be explained, and every check has a test.
+- **Make the AI show its evidence.** Asking for a quote per field costs little and lets you check a verdict at a glance.
+- **Don't let the AI guess.** Months must come back as `YYYY-MM`; anything else ("summer 2027") is dropped in code rather than interpreted.
+- **"Not stated" is not "no".** Treating unknowns as neutral avoids blocking jobs just because the JD is vague.
+- **Cache by content, not by time.** Hashing the description means an edited JD is read again automatically, and an unchanged one never costs another call.
+
+**Changed from the plan**
+- The parsed JD is saved per tracked job (`user_job_tracking.jd_profile`), not in a shared `job_profiles` table (the fewer-tables revision).
+- Durations are in **weeks** (the spec's examples are "12-week minimum", "~10 weeks"), availability is by **day**, and JD windows are by month.
+- "Final / penultimate year" is worked out from your graduation date, so there's no need to enter how long your course is.
+- Guests get no fit check: it compares jobs with your private details, and reading a new JD costs an AI call.
+- The fit score and A/B/C tier wait for step 7, which needs evidence from your facts.
+
+**Assumption to know**: "Year of study" compares with the year you entered **now**, not the year you'll be in during the internship. Update it on About me when you move up a year.
+
+**Next**: Step 6, the pipeline skeleton: tailoring runs in the background, with live progress steps in the drawer.

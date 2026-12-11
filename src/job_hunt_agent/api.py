@@ -26,7 +26,10 @@ from supabase import create_client, Client
 from job_hunt_agent.extract_agent import extract_cv_structure
 from job_hunt_agent.tailor_agent import apply_rewrites, tailor_cv
 from job_hunt_agent.cv_tailor.default_rules import COMPANY_TYPES, DEFAULTS_BY_KEY, check_params, is_edited, missing_defaults
+from job_hunt_agent.cv_tailor.eligibility import check_eligibility, clean_profile
 from job_hunt_agent.cv_tailor.facts import find_facts
+from job_hunt_agent.cv_tailor.jd_parser import JDProfile, description_hash, parse_jd
+from job_hunt_agent.cv_tailor.jd_parser import model_name as jd_model_name
 from job_hunt_agent.cv_tailor.rules import (
     NOT_CHECKABLE_YET, CheckContext, Violation, check_bullet, check_cv, context_from_rules, section_kind,
 )
@@ -1817,6 +1820,89 @@ def check_text(body: CheckTextBody):
     """The user's rules applied to one line, e.g. while they edit a bullet."""
     ctx = rule_context(get_current_user_id())
     return {"issues": [issue_payload(v) for v in check_bullet(body.text, body.kind, ctx)]}
+
+
+# ---------- Fit check ----------
+# Is the user eligible for a tracked job? The job description is read into
+# fields once (cv_tailor/jd_parser.py, saved in user_job_tracking.jd_profile)
+# and code decides (cv_tailor/eligibility.py) against the About me details.
+
+def load_eligibility(uid: int) -> dict:
+    rows = supabase.table("users").select("eligibility_profile").eq("user_id", uid).execute().data
+    return (rows[0].get("eligibility_profile") if rows else None) or {}
+
+
+@app.get("/api/me/eligibility")
+def get_eligibility(request: Request):
+    # Year of study, graduation and availability are personal: none for a guest
+    if is_guest(request):
+        return {"profile": {}, "locked": True}
+    return {"profile": load_eligibility(get_current_user_id())}
+
+
+@app.put("/api/me/eligibility")
+def save_eligibility(body: dict):
+    try:
+        profile = clean_profile(body)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    supabase.table("users").update({"eligibility_profile": profile}).eq("user_id", get_current_user_id()).execute()
+    return {"profile": profile}
+
+
+def jd_profile_for(uid: int, row: dict) -> JDProfile | None:
+    """The tracked job's description read into fields: the saved one if the
+    description hasn't changed since, otherwise read now (one LLM call) and
+    saved. None when the job has no description."""
+    merged = {**(row.get("jobs") or {}), **(row.get("overrides") or {})}
+    description = (merged.get("job_description") or "").strip()
+    if not description:
+        return None
+    desc_hash = description_hash(description)
+    saved = row.get("jd_profile") or {}
+    if saved.get("descHash") == desc_hash:
+        return JDProfile.model_validate(saved["profile"])
+    profile = parse_jd(description, merged.get("job_title") or "", merged.get("employer_name") or "")
+    supabase.table("user_job_tracking").update({"jd_profile": {
+        "descHash": desc_hash,
+        "model": jd_model_name(),
+        "parsedAt": datetime.now(timezone.utc).isoformat(),
+        "profile": profile.model_dump(),
+    }}).eq("tracking_id", row["tracking_id"]).eq("user_id", uid).execute()
+    return profile
+
+
+@app.get("/api/tracker/{tracking_id}/fit")
+def job_fit(tracking_id: int, request: Request):
+    # The checks compare the job with the owner's year, dates and locations,
+    # and reading a new description costs an LLM call: nothing for a guest
+    if is_guest(request):
+        return {"locked": True}
+    uid = get_current_user_id()
+    rows = (
+        supabase.table("user_job_tracking")
+        .select("tracking_id, jd_profile, overrides, jobs(job_title, employer_name, job_description)")
+        .eq("tracking_id", tracking_id)
+        .eq("user_id", uid)
+        .execute()
+        .data
+    )
+    if not rows:
+        raise HTTPException(status_code=404, detail="Tracked job not found.")
+    try:
+        profile = jd_profile_for(uid, rows[0])
+    except Exception as e:
+        print(f"Reading the job description failed: {e}")
+        raise HTTPException(status_code=502, detail="Reading the job description failed (it may be rate limited). Try again in a minute.")
+    if profile is None:
+        return {"noDescription": True}
+    return {
+        "roleTitle": profile.role_title,
+        "companyType": profile.company_type,
+        "companyTypeLabel": COMPANY_TYPES.get(profile.company_type, "Other"),
+        "requirements": len(profile.requirements),
+        **check_eligibility(profile, load_eligibility(uid)),
+    }
 
 
 # ---------- Search interests ----------

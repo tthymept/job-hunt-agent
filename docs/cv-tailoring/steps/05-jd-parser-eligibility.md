@@ -1,6 +1,6 @@
 # Step 5: JD parser + eligibility gate
 
-**Phase:** Truth and gates · **Depends on:** step 4 · **Status:** Not started
+**Phase:** Truth and gates · **Depends on:** step 4 · **Status:** Built (11 Dec 2026). Run migration 011. See the [build log](../BUILD_LOG.md#step-5-jd-parser--eligibility-gate-11-dec-2026)
 
 ## Goal
 

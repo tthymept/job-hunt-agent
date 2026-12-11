@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 
 import { API, apiFetch, readJson, accessKeyHeaders, blockedForGuest, openFileLink } from '../api'
 import PdfViewer from '../components/PdfViewer'
+import AboutMe from './AboutMe'
 import Facts from './Facts'
 import Icon from './Icon'
 import Rules from './Rules'
@@ -47,7 +48,7 @@ export default function CVPage() {
   const [cv, setCv] = useState(null)
   const [uploading, setUploading] = useState(false)
   const [message, setMessage] = useState(null)
-  const [view, setView] = useState('cv') // 'cv', 'facts' or 'rules'
+  const [view, setView] = useState('cv') // 'cv', 'facts', 'rules' or 'about'
   // The fact bank: null while loading
   const [facts, setFacts] = useState(null)
   const [factsLocked, setFactsLocked] = useState(false)
@@ -161,7 +162,12 @@ export default function CVPage() {
         <button role="tab" aria-selected={view === 'rules'} className={`drawer-tab${view === 'rules' ? ' active' : ''}`} onClick={() => setView('rules')}>
           Rules
         </button>
+        <button role="tab" aria-selected={view === 'about'} className={`drawer-tab${view === 'about' ? ' active' : ''}`} onClick={() => setView('about')}>
+          About me
+        </button>
       </div>
+
+      {view === 'about' && <AboutMe />}
 
       {view === 'facts' && (
         <Facts facts={facts} setFacts={setFacts} locked={factsLocked} loadError={factsError} hasCv={!!hasCv} />

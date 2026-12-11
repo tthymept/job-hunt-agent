@@ -31,6 +31,7 @@ DEFAULT_MODEL = "gemini-3.5-flash-lite"
 # node -> model. Nodes not listed use DEFAULT_MODEL.
 MODELS = {
     "fact_seed": DEFAULT_MODEL,
+    "jd_parse": DEFAULT_MODEL,
 }
 
 RATE_LIMIT_WAITS = [5, 15, 30]  # seconds to wait after each 429 before trying again

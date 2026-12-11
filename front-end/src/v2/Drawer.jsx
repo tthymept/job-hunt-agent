@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import JobDescription from '../components/JobDescription'
 import { ST_CLASS } from '../data'
+import FitCheck from './FitCheck'
 import Icon from './Icon'
 import { prettyDay } from './dates'
 import Progress from './Progress'
@@ -122,8 +123,12 @@ function RuleIssues({ issues }) {
   )
 }
 
-// Suggested bullets: each rewrite under the CV line it came from, with copy buttons
+// The fit check, then suggested bullets: each rewrite under the CV line it came
+// from, with copy buttons. A job the fit check blocks asks before tailoring.
 function TailoredTab({ job, generating, onGenerate }) {
+  const [fit, setFit] = useState(null) // 'eligible', 'check', 'blocked' or null
+  const [tailorAnyway, setTailorAnyway] = useState(false)
+
   if (job.locked) {
     return (
       <>
@@ -133,17 +138,25 @@ function TailoredTab({ job, generating, onGenerate }) {
       </>
     )
   }
+  const held = fit === 'blocked' && !tailorAnyway
   return (
     <>
+      <FitCheck trackingId={job.trackingId} jd={job.jd} onResult={setFit} />
       <div className="drawer-row">
         <h4>Suggested bullets</h4>
-        <button
-          className={`btn sm${job.bullets ? '' : ' primary'}`}
-          disabled={generating}
-          onClick={() => onGenerate(job.trackingId)}
-        >
-          {generating ? 'Generating…' : job.bullets ? <><Icon name="refresh" size={13} /> Refresh</> : 'Generate'}
-        </button>
+        {held ? (
+          <button className="btn sm" title="The fit check found a blocker" onClick={() => setTailorAnyway(true)}>
+            Tailor anyway
+          </button>
+        ) : (
+          <button
+            className={`btn sm${job.bullets ? '' : ' primary'}`}
+            disabled={generating}
+            onClick={() => onGenerate(job.trackingId)}
+          >
+            {generating ? 'Generating…' : job.bullets ? <><Icon name="refresh" size={13} /> Refresh</> : 'Generate'}
+          </button>
+        )}
       </div>
       <div>
         {job.bullets ? (
@@ -230,7 +243,8 @@ export default function Drawer({ job, tab = 'details', onTabChange, tabs = [], o
       <div className="drawer-body" role={readOnly ? undefined : 'tabpanel'}>
         {job && shownTab === 'details' && <DetailsTab job={job} tabs={tabs} readOnly={readOnly} onMoveJob={onMoveJob} />}
         {job && shownTab === 'progress' && <Progress job={job} onStageChange={onStageChange} onNotesChange={onNotesChange} />}
-        {job && shownTab === 'cv' && <TailoredTab job={job} generating={generating} onGenerate={onGenerate} />}
+        {/* key: another job starts with its own fit check and no "tailor anyway" */}
+        {job && shownTab === 'cv' && <TailoredTab key={job.trackingId} job={job} generating={generating} onGenerate={onGenerate} />}
       </div>
       <div className="drawer-foot">
         <button className="btn" disabled={!job?.applyLink} onClick={() => job?.applyLink && window.open(job.applyLink, '_blank')}>
