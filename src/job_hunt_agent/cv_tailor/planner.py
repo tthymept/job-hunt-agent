@@ -22,6 +22,7 @@ counted from 0 in the CV as it was read.
 """
 
 import copy
+from dataclasses import dataclass
 import json
 import re
 from typing import Literal
@@ -31,6 +32,7 @@ from pydantic import BaseModel
 from job_hunt_agent.cv_tailor import llm
 from job_hunt_agent.cv_tailor.claims import unsupported_claims
 from job_hunt_agent.cv_tailor.default_rules import COMPANY_TYPES
+from job_hunt_agent.cv_tailor.eligibility import parse_day
 from job_hunt_agent.cv_tailor.rules import (
     CheckContext, bullet_name, check_bullet, check_header_line, estimate_lines, numbers, section_kind, walk_bullets,
 )
@@ -183,8 +185,12 @@ def fact_lines(facts: list[dict]) -> str:
 
 
 def availability(me: dict) -> str:
-    start, end = me.get("availableFrom"), me.get("availableTo")
-    return f"{start} to {end}" if start and end else "not given: keep the header's dates as they are"
+    """The About me dates the way a header line writes them: "May - Jul 2027"."""
+    start, end = parse_day(me.get("availableFrom")), parse_day(me.get("availableTo"))
+    if not start or not end:
+        return "not given: keep the header's dates as they are"
+    years = f"{end.year}" if start.year == end.year else f"{start.year}-{end.year}"
+    return f"{start:%b} - {end:%b} {years} (write it as '(May - Jul)' style in the header)"
 
 
 def draft_plan(cv: dict, jd_profile, evidence: list[dict], facts: list[dict], rule_texts: list[str],
@@ -303,9 +309,63 @@ def same_project(fact_project: str, entry_name: str) -> bool:
     return bool(words(a) & words(b))
 
 
-def check_plan(plan: ChangePlan, cv: dict, facts: list[dict], ctx: CheckContext) -> tuple[list[dict], list[dict], list[dict]]:
+@dataclass
+class TextCheck:
+    """What one change's text breaks. Shared by check_plan (the cards) and the
+    writer agent (writer.py), which keeps rewriting until it passes."""
+    original: str | None        # the CV line the change replaces, if any
+    cited: list[dict]           # the confirmed facts the change cites
+    issues: list[dict]          # rule problems (issue_payload)
+    unsupported: list[str]      # numbers and tools no source backs
+    warnings: list[str]         # numbers from two works, facts from another project
+
+    @property
+    def hard_issues(self) -> list[dict]:
+        return [i for i in self.issues if i["severity"] == "hard"]
+
+    @property
+    def mixed_sources(self) -> bool:
+        return any(w.startswith("Mixes numbers") for w in self.warnings)
+
+    @property
+    def passes(self) -> bool:
+        """Nothing the writer could fix by rewording: no hard rule broken, no
+        unbacked claim, no numbers from two works. (A fact from another project
+        is about where the bullet goes, which rewording can't fix.)"""
+        return not self.hard_issues and not self.unsupported and not self.mixed_sources
+
+
+def check_change_text(change: Change, text: str | None, cv: dict, by_id: dict[int, dict], ctx: CheckContext) -> TextCheck:
+    loc = locate(cv, change.target)
+    original = None
+    if loc and len(loc) == 3:
+        original = cv["sections"][loc[0]]["entries"][loc[1]]["bullets"][loc[2]]
+    cited = [by_id[i] for i in change.fact_ids if i in by_id]
+    issues, unsupported, warnings = [], [], []
+    if change.type == "header":
+        issues = [issue_payload(v) for v in check_header_line(text or "", ctx)]
+    elif text:
+        kind = section_kind(cv["sections"][loc[0]].get("title"))
+        issues = [issue_payload(v) for v in check_bullet(text, kind, ctx)]
+        entry = cv["sections"][loc[0]]["entries"][loc[1]]
+        entry_name = f"{entry.get('heading') or ''} {entry.get('subheading') or ''}"
+        fact_texts = [" ".join([f["text"], *f.get("tools", []), *f.get("metrics", [])]) for f in cited]
+        unsupported = unsupported_claims(text, " ".join([original or "", entry_name, *fact_texts]))
+        # Every number must come from ONE source: numbers from two pieces of
+        # work in one bullet claim one's results for the other
+        if not unsupported and not from_one_source(text, [original or "", *fact_texts]):
+            warnings.append("Mixes numbers from different facts: check each result belongs to this work")
+        foreign = sorted({f["project"] for f in cited if not same_project(f["project"], entry_name)})
+        if foreign and change.type in ("rewrite", "add"):
+            warnings.append(f"Uses facts from {', '.join(foreign)}, not this entry's project")
+    return TextCheck(original, cited, issues, unsupported, warnings)
+
+
+def check_plan(plan: ChangePlan, cv: dict, facts: list[dict], ctx: CheckContext,
+               writer_notes: dict[int, dict] | None = None) -> tuple[list[dict], list[dict], list[dict]]:
     """(cards, keep-as-is, dropped). A card is one change, checked: its rule
-    problems, and any claim no source backs (then it's "confirm_first")."""
+    problems, and any claim no source backs (then it's "confirm_first").
+    writer_notes: what the writer agent did, by change index (step 10)."""
     by_id = {f["id"]: f for f in facts}
     cards, dropped = [], []
     for n, change in enumerate(plan.changes[:MAX_CHANGES], 1):
@@ -314,47 +374,29 @@ def check_plan(plan: ChangePlan, cv: dict, facts: list[dict], ctx: CheckContext)
             dropped.append({"change": change.model_dump(), "reason": problem})
             continue
         loc = locate(cv, change.target)
-        original = None
-        if loc and len(loc) == 3:
-            original = cv["sections"][loc[0]]["entries"][loc[1]]["bullets"][loc[2]]
-        cited = [by_id[i] for i in change.fact_ids if i in by_id]
         text = (change.new_text or "").strip() or None
-
-        issues, unsupported, warnings = [], [], []
-        if change.type == "header":
-            issues = [issue_payload(v) for v in check_header_line(text, ctx)]
-        elif text:
-            kind = section_kind(cv["sections"][loc[0]].get("title"))
-            issues = [issue_payload(v) for v in check_bullet(text, kind, ctx)]
-            entry = cv["sections"][loc[0]]["entries"][loc[1]]
-            entry_name = f"{entry.get('heading') or ''} {entry.get('subheading') or ''}"
-            fact_texts = [" ".join([f["text"], *f.get("tools", []), *f.get("metrics", [])]) for f in cited]
-            unsupported = unsupported_claims(text, " ".join([original or "", entry_name, *fact_texts]))
-            # Every number must come from ONE source: numbers from two pieces of
-            # work in one bullet claim one's results for the other
-            if not unsupported and not from_one_source(text, [original or "", *fact_texts]):
-                warnings.append("Mixes numbers from different facts: check each result belongs to this work")
-            foreign = sorted({f["project"] for f in cited if not same_project(f["project"], entry_name)})
-            if foreign and change.type in ("rewrite", "add"):
-                warnings.append(f"Uses facts from {', '.join(foreign)}, not this entry's project")
-
-        cards.append({
+        checked = check_change_text(change, text, cv, by_id, ctx)
+        card = {
             "id": f"c{n}",
             "type": change.type,
             "priority": change.priority,
             "target": change.target,
             "where": "Header line" if change.type == "header" else label(cv, loc),
-            "original": original,
+            "original": checked.original,
             "newText": text,
             "order": [label(cv, locate(cv, e)) for e in change.order] if change.type == "reorder" else None,
             "orderIds": change.order if change.type == "reorder" else None,
             "reason": change.reason,
-            "facts": [{"id": f["id"], "text": f["text"]} for f in cited],
-            "issues": issues,
-            "unsupported": unsupported,
-            "warnings": warnings,
-            "status": "confirm_first" if unsupported or warnings else "ok",
-        })
+            "facts": [{"id": f["id"], "text": f["text"]} for f in checked.cited],
+            "issues": checked.issues,
+            "unsupported": checked.unsupported,
+            "warnings": checked.warnings,
+            "status": "confirm_first" if checked.unsupported or checked.warnings else "ok",
+        }
+        note = (writer_notes or {}).get(n - 1)
+        if note:
+            card["writer"] = {**note, "passed": checked.passes}
+        cards.append(card)
     keep = []
     for k in plan.keep_as_is:
         loc = locate(cv, k.target)

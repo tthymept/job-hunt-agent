@@ -812,3 +812,5 @@ th.c-move .th-sort:hover{background:var(--hover);}
 .final-preview ul{margin:2px 0;padding-left:18px;}
 .final-changed{background:var(--accent-weak);}
 .final-header{font-weight:600;margin:4px 0;}
+.change-writer{padding:2px 12px 6px;font-size:12px;color:var(--ok);}
+.change-writer.needs-edit{color:var(--danger);}

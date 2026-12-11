@@ -143,6 +143,13 @@ function ChangeCard({ change: c, act, check }) {
       )}
       {c.order && <ol className="change-order">{c.order.map(o => <li key={o}>{o}</li>)}</ol>}
       <div className="change-why">{c.reason}</div>
+      {c.writer && !decision && (
+        <div className={`change-writer${c.writer.passed ? '' : ' needs-edit'}`}>
+          {c.writer.passed
+            ? `Polished: the first draft had ${c.writer.problemsBefore.join('; ')}. Fixed and checked again.`
+            : `Needs your edit: the writer couldn't fix ${c.writer.problemsBefore.join('; ')} in ${c.writer.turns} tries.`}
+        </div>
+      )}
       {c.facts.length > 0 && (
         <details className="change-facts">
           <summary>Based on {c.facts.length} of your facts</summary>

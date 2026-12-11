@@ -1,6 +1,6 @@
 # Step 10: Writer with tools (second agent)
 
-**Phase:** The pipeline · **Depends on:** step 9 · **Status:** Not started
+**Phase:** The pipeline · **Depends on:** step 9 · **Status:** Built (11 Dec 2026). See the [build log](../BUILD_LOG.md#step-10-writer-with-tools-second-agent-11-dec-2026)
 
 ## Goal
 

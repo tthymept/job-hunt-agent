@@ -37,6 +37,8 @@ class TailorState(BaseModel):
     new_fact_embeddings: dict[int, list[float]] = {}
     plan_draft: dict | None = None          # plan_changes: the planner's ChangePlan, before checks
     replanned: bool = False                 # plan_changes: asked again because of the line budget
+    # write_changes: what the writer agent did, by change index: {ran, turns, problemsBefore}
+    writer_notes: dict[int, dict] = {}
     plan: dict | None = None                # verify_plan: verdict, change cards, keep as is
     tailored: dict | None = None            # write_suggestions: the tailor agent's output
     suggestions: list[dict] | None = None   # check_rules: what the drawer shows

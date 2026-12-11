@@ -32,8 +32,10 @@ from job_hunt_agent.cv_tailor.jd_parser import parse_jd
 from job_hunt_agent.cv_tailor.llm import Budget, BudgetExceeded, RateLimited, budget_scope
 from job_hunt_agent.cv_tailor.default_rules import DEFAULT_RULES
 from job_hunt_agent.cv_tailor.planner import (
-    ChangePlan, budget_note, check_plan, draft_plan, line_growth, make_verdict,
+    MAX_CHANGES, ChangePlan, TextCheck, budget_note, check_change_text, check_plan, draft_plan, is_valid, label,
+    line_growth, locate, make_verdict,
 )
+from job_hunt_agent.cv_tailor.writer import write_change
 from job_hunt_agent.cv_tailor.rules import CheckContext, rules_for_prompt
 from job_hunt_agent.cv_tailor.state import TailorState
 from job_hunt_agent.cv_tailor.suggestions import tailored_groups
@@ -164,10 +166,65 @@ def plan_changes(state: TailorState, ctx: RunContext) -> TailorState:
     return state
 
 
+# Changes with text the writer can work on
+WRITABLE = ("rewrite", "add", "skills", "header")
+
+
+def problems(checked: TextCheck) -> list[str]:
+    """What a text fails, in words, for the trace and the card."""
+    found = [i["message"] for i in checked.hard_issues]
+    if checked.unsupported:
+        found.append("not backed by a fact: " + ", ".join(checked.unsupported))
+    if checked.mixed_sources:
+        found.append("numbers from different facts")
+    return found
+
+
+def badness(checked: TextCheck) -> tuple[int, int, int]:
+    return (len(checked.unsupported), int(checked.mixed_sources), len(checked.hard_issues))
+
+
+def polish(state: TailorState, ctx: RunContext, write) -> TailorState:
+    """Sends every draft that fails a check to `write` (the writer agent, or
+    another way of rewriting, in the evals) and keeps its text if it's no worse.
+    A draft that passes is left alone, at no cost."""
+    plan = ChangePlan.model_validate(state.plan_draft)
+    by_id = {f["id"]: f for f in state.facts}
+    rows = ctx.rule_rows or [{**r, "active": True} for r in DEFAULT_RULES]
+    hard_rules = [r["rule_text"] for r in rows if r.get("active") and r["kind"] == "hard"]
+    fixed = failed = 0
+    for i, change in enumerate(plan.changes[:MAX_CHANGES]):
+        if change.type not in WRITABLE or is_valid(state.cv, change):
+            continue
+        before = check_change_text(change, change.new_text, state.cv, by_id, ctx.rules)
+        if before.passes:
+            continue
+        where = "Header line" if change.type == "header" else label(state.cv, locate(state.cv, change.target))
+        text, log, turns = write(change, state.cv, by_id, hard_rules, ctx.rules, where)
+        for entry in log:
+            ctx.log_tool({**entry, "change": f"c{i + 1}"})
+        after = check_change_text(change, text, state.cv, by_id, ctx.rules)
+        if badness(after) <= badness(before):
+            change.new_text = text
+        state.writer_notes[i] = {"ran": True, "turns": turns, "problemsBefore": problems(before)}
+        fixed += after.passes
+        failed += not after.passes
+    state.plan_draft = plan.model_dump()
+    ran = fixed + failed
+    ctx.note("Every draft passed the checks: nothing to rewrite" if not ran
+             else f"{ran} draft{'s' if ran != 1 else ''} failed a check · {fixed} fixed · {failed} need your edit")
+    return state
+
+
+def write_changes(state: TailorState, ctx: RunContext) -> TailorState:
+    """The writer agent (writer.py) on every draft that fails a check."""
+    return polish(state, ctx, write_change)
+
+
 def verify_plan(state: TailorState, ctx: RunContext) -> TailorState:
     """Code checks every change (planner.check_plan), then gives the verdict."""
     plan = ChangePlan.model_validate(state.plan_draft)
-    cards, keep, dropped = check_plan(plan, state.cv, state.facts, ctx.rules)
+    cards, keep, dropped = check_plan(plan, state.cv, state.facts, ctx.rules, state.writer_notes)
     over_by = line_growth(state.cv, plan, ctx.rules)
     verdict = make_verdict(cards, over_by)
     state.plan = {"verdict": verdict, "changes": cards, "keepAsIs": keep,
@@ -206,6 +263,7 @@ LABELS = {
     "check_fit": "Checking eligibility",
     "map_evidence": "Matching your facts",
     "plan_changes": "Planning changes",
+    "write_changes": "Polishing the wording",
     "verify_plan": "Checking the plan",
     "write_suggestions": "Writing suggestions",
     "check_rules": "Checking your rules",
@@ -219,8 +277,10 @@ PIPELINE_V2: list[Node] = [read_jd, check_fit, map_evidence, write_suggestions, 
 # Version 3 (step 8): the planner replaces the classic writer. About 1 call
 # instead of one per CV entry.
 PIPELINE_V3: list[Node] = [read_cv, read_jd, check_fit, map_evidence, plan_changes, verify_plan]
+# Version 4 (step 10): the writer agent fixes drafts that fail a check
+PIPELINE_V4: list[Node] = [read_cv, read_jd, check_fit, map_evidence, plan_changes, write_changes, verify_plan]
 # What the app runs
-PIPELINE = PIPELINE_V3
+PIPELINE = PIPELINE_V4
 
 
 # ---------------------------------------------------------------------------

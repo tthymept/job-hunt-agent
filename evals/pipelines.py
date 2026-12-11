@@ -14,6 +14,8 @@ are scored the same way.
     pipeline_v2    + the evidence mapper agent (step 7)
     pipeline_v2_retrieval   the same, with plain retrieval instead of the agent
     pipeline_v3    the planner instead of the classic writer (step 8)
+    pipeline_v4_critic   + failing drafts fixed by a critic model and one rewrite (step 10)
+    pipeline_v4_tools    + failing drafts fixed by the writer agent with exact tools (step 10)
 """
 
 import contextlib
@@ -30,7 +32,10 @@ from job_hunt_agent import tailor_agent
 from job_hunt_agent.cv_tailor import llm
 from job_hunt_agent.cv_tailor.embeddings import embed_texts
 from job_hunt_agent.cv_tailor.evidence import fit_score, map_with_retrieval, requirements_to_map
-from job_hunt_agent.cv_tailor.pipeline import PIPELINE_V1, PIPELINE_V2, PIPELINE_V3, RunContext, run_pipeline
+from job_hunt_agent.cv_tailor.pipeline import (
+    PIPELINE_V1, PIPELINE_V2, PIPELINE_V3, PIPELINE_V4, RunContext, polish, run_pipeline,
+)
+from job_hunt_agent.cv_tailor.writer import write_with_critic
 from job_hunt_agent.cv_tailor.planner import apply_changes, cards_to_changes
 from job_hunt_agent.cv_tailor.rules import CheckContext
 from job_hunt_agent.cv_tailor.state import TailorState
@@ -128,6 +133,9 @@ def run_engine(case: Case, client, nodes) -> tuple[dict, dict]:
         cv = apply_changes(case.master_cv, cards_to_changes(usable))
         notes["plan_changes"] = len(state.plan["changes"])
         notes["plan_confirm_first"] = len(state.plan["changes"]) - len(usable)
+        rewritten = [c for c in state.plan["changes"] if c.get("writer")]
+        notes["writer_rewrites"] = len(rewritten)
+        notes["writer_fixed"] = sum(c["writer"]["passed"] for c in rewritten)
     else:
         cv, _ = tailor_agent.apply_rewrites(state.tailored)
     if state.evidence:
@@ -152,6 +160,22 @@ def run_pipeline_v3(case: Case, client) -> tuple[dict, dict]:
     """Step 8: the planner replaces the classic writer. The CV scored is the
     master CV with the changes that passed every check."""
     return run_engine(case, client, PIPELINE_V3)
+
+
+def run_pipeline_v4_tools(case: Case, client) -> tuple[dict, dict]:
+    """Step 10: the writer agent fixes drafts that fail a check, with exact tools."""
+    return run_engine(case, client, PIPELINE_V4)
+
+
+def write_changes_critic(state: TailorState, ctx: RunContext) -> TailorState:
+    """write_changes with a critic model instead of tools: problems in words, one rewrite."""
+    return polish(state, ctx, write_with_critic)
+
+
+def run_pipeline_v4_critic(case: Case, client) -> tuple[dict, dict]:
+    """Step 10's comparison: the same drafts fixed by a critic + one rewrite."""
+    nodes = [n if n.__name__ != "write_changes" else write_changes_critic for n in PIPELINE_V4]
+    return run_engine(case, client, nodes)
 
 
 def map_evidence_retrieval(state: TailorState, ctx: RunContext) -> TailorState:
@@ -180,6 +204,8 @@ PIPELINES = {
     "pipeline_v2": run_pipeline_v2,
     "pipeline_v2_retrieval": run_pipeline_v2_retrieval,
     "pipeline_v3": run_pipeline_v3,
+    "pipeline_v4_critic": run_pipeline_v4_critic,
+    "pipeline_v4_tools": run_pipeline_v4_tools,
 }
 # Free to run, so they're always included in the summary for reference
 REFERENCE_PIPELINES = ("your_final", "no_change")

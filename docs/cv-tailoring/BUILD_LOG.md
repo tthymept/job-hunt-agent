@@ -708,3 +708,49 @@ Saved JD readings now carry a **parser version**. Bumping it (now 2) makes every
 - The live check also flags claims not in your confirmed facts, not only rule problems.
 
 **Next**: Step 10, the writer agent: it writes each change's text itself and checks its own work with tools (rules, line count, facts) until it passes.
+
+---
+
+## Step 10: Writer with tools, second agent (11 Dec 2026)
+
+**Status**: built and tested, not yet tried in the browser. No migration.
+
+**What we built**
+- **The writer** (`cv_tailor/writer.py`): an agent that rewrites one change's text until it passes every check. It only runs on drafts that **fail** a check (a hard rule, a claim no fact backs, numbers from two works); a draft that passes costs nothing extra.
+- **Four tools, all plain code**: `check_rules` (your hard rules), `count_lines` (lines and how full the last one is), `verify_numbers` (unbacked numbers and tools, numbers from different facts), `lookup_fact` (only this change's cited facts).
+- **The loop stops in code**: as soon as a version the writer checked passes every code check, it's used. Otherwise at most 4 turns, then one last "give me your best version". Code re-checks the final text anyway; one that still fails shows as **"Needs your edit"**, and a rewrite that's worse than the draft is thrown away.
+- **New pipeline step** "Polishing the wording" between planning and checking: `read_cv → read_jd → check_fit → map_evidence → plan_changes → write_changes → verify_plan`.
+- **Cards** say what happened: "Polished: the first draft had … Fixed and checked again", or "Needs your edit: the writer couldn't fix …". The writer's tool calls appear in "How this was made".
+- **Evals**: `pipeline_v4_tools` and `pipeline_v4_critic` (a critic model lists problems in words, then one rewrite), next to `pipeline_v3` (the planner's text as it is).
+- Two fixes found on the way: the planner now gets your availability as "May - Jul 2027" (it was copying "2027-05-25 - 2027-07-31" into the header), and `verify_numbers` doesn't treat a header's year as a claim.
+
+**Tools vs. critic, on real Gemini** (6 drafts that each fail a check: a short second line, a dash, a colon, a made-up number, a 3-line bullet, a header in the wrong format; your September CV and your spec's facts)
+
+| | Writer with tools (first version) | Writer with tools (stops in code) | Critic + one rewrite |
+| --- | --- | --- | --- |
+| Drafts that pass afterwards | 4 / 6 | **6 / 6** | **0 / 6** |
+| AI calls | 30 | **10** | 8 |
+| Tokens | ~29,500 | ~10,400 | ~4,100 |
+
+- **The critic often said "NO PROBLEMS"** about a bullet with an em dash or a colon in it, and one of its rewrites added "[UNCONFIRMED - PLEASE CONFIRM FIRST]" into the header text. A model reading text for rule breaks is unreliable; a regex is not.
+- **The first tools version wasted calls.** It checked one thing per turn and kept checking after a version had passed, using all 5 turns every time. Stopping in code as soon as a checked version passes (and asking for all three checks in one turn) cut the calls from 30 to 10 and fixed all 6.
+
+**What I learned**
+- **Exact feedback beats vague feedback.** "Second line is 11 characters" tells the model what to do; "seems a bit long" doesn't. That's the difference between a code tool and an AI critic, and it showed in the numbers (6/6 vs 0/6).
+- **Let code decide when the agent is done.** The agent doesn't need to say "finished"; code can see a passing version and stop. That's cheaper and more reliable than trusting the model's own judgement of its work.
+- **One small agent per bullet**, only for the bullets that need it, rather than one big agent for the whole CV: each loop has a narrow job, a tiny context, and a clear way to succeed.
+- **The agent with tools costs more than the critic** (10 calls vs 8 here), but the critic's calls bought nothing.
+
+**Files changed**
+- `src/job_hunt_agent/cv_tailor/writer.py` (new)
+- `src/job_hunt_agent/cv_tailor/planner.py`: the text checks are shared (`check_change_text`, `TextCheck`); cards carry the writer's note; availability formatted for the header
+- `src/job_hunt_agent/cv_tailor/pipeline.py`: `write_changes` (via `polish`), `PIPELINE_V4`; `state.py`, `llm.py` (`writer` model)
+- `front-end/src/v2/Plan.jsx` (the writer's note on cards), `v2.css`
+- `evals/pipelines.py`: `pipeline_v4_tools`, `pipeline_v4_critic`
+- `tests/test_writer.py` (new, 11 tests); `tests/test_pipeline.py` updated
+
+**Changed from the plan**
+- The planner still writes a first draft (with its reason); the writer only takes over when the draft fails a check. That keeps a good draft free and lets you see what the writer changed. (The plan had the planner give only an "intent" and the writer always writing.)
+- The writer's tools check hard rules only; style rules stay as amber badges for you.
+
+**Next**: Step 11, port the pipeline to LangGraph and compare it with the hand-built runner. (Before that: the interactive explainer of the pipeline you asked for.)

@@ -165,7 +165,7 @@ Migration numbers are set when each step is built. The rule: a **table** for lis
 | 8 | [Planner + change list](steps/08-planner.md) | Planning with a budget, code-validated output | Built |
 | 8b | Start from any job's CV (see the [build log](BUILD_LOG.md#step-8b-start-from-any-jobs-cv-11-dec-2026)) | Choosing the input, reading a file once | Built: run migration 014 |
 | 9 | [Human review + feedback capture](steps/09-human-review.md) | Human in the loop, capturing signal | Built: run migration 015 |
-| 10 | [Writer with tools](steps/10-writer-agent.md) | Self-correction with tools vs an LLM critic | Not started |
+| 10 | [Writer with tools](steps/10-writer-agent.md) | Self-correction with tools vs an LLM critic | Built |
 | 11 | [Port to LangGraph](steps/11-langgraph-port.md) | What a framework buys you: graph, interrupts, checkpoints | Not started |
 | 12 | [Render + one-page verifier](steps/12-render-verifier.md) | Measuring instead of estimating | Not started |
 | 13 | [Learning: rule proposals + few-shot](steps/13-learning.md) | Memory instead of fine-tuning | Not started |

@@ -40,6 +40,7 @@ MODELS = {
     "evidence_search": DEFAULT_MODEL,   # the evidence mapper's tool-calling loop
     "evidence_answer": DEFAULT_MODEL,   # ...and its final answer
     "planner": DEFAULT_MODEL,
+    "writer": DEFAULT_MODEL,           # the writer agent (and its critic variant, in the evals)
 }
 
 # Seconds to wait before each retry when Gemini says "too many requests" (429)
