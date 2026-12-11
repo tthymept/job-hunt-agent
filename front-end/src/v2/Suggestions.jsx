@@ -25,7 +25,7 @@ async function copyText(text) {
 
 // A copy button that shows a tick for a moment once the text is copied.
 // With a label it is a small text button, without one an icon button.
-function CopyButton({ text, label }) {
+export function CopyButton({ text, label }) {
   const [copied, setCopied] = useState(false)
   const timer = useRef(null)
   useEffect(() => () => clearTimeout(timer.current), [])
@@ -48,7 +48,7 @@ function CopyButton({ text, label }) {
 
 // The CV rules a rewrite breaks (checked on the server): red for hard rules,
 // amber for style. Hard rules come first.
-function RuleIssues({ issues }) {
+export function RuleIssues({ issues }) {
   if (!issues?.length) return null
   const sorted = [...issues].sort((a, b) => (a.severity === 'hard' ? 0 : 1) - (b.severity === 'hard' ? 0 : 1))
   return (

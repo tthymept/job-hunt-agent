@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 
 import { apiFetch, readResult, blockedForGuest, JSON_HEADERS } from '../api'
+import Plan from './Plan'
 import SuggestionList from './Suggestions'
 
 const POLL_MS = 2000
@@ -187,6 +188,8 @@ export default function TailorRun({ trackingId, held, tailorAnyway, onTailorAnyw
           <Steps nodes={run.nodes} />
           {stoppedMessage(run.stoppedReason) && <p className="run-stopped">{stoppedMessage(run.stoppedReason)}</p>}
           {run.status === 'done' && <RequirementsMatch evidence={run.result?.evidence} fit={run.result?.fit} />}
+          {/* Runs from step 8 on have a plan; older runs had suggested bullets */}
+          {run.status === 'done' && run.result?.plan && <Plan plan={run.result.plan} />}
           {suggestions && <SuggestionList groups={suggestions} />}
           {!live && <HowItWasMade run={run} />}
         </>

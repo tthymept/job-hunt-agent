@@ -161,7 +161,7 @@ Migration numbers are set when each step is built. The rule: a **table** for lis
 | 5 | [JD parser + eligibility gate](steps/05-jd-parser-eligibility.md) | LLM extracts, code decides; content-hash caching | Built: run migration 011 |
 | 6 | [Pipeline skeleton + runs](steps/06-pipeline-skeleton.md) | Orchestration, state, tracing, background runs | Built: run migration 012 |
 | 7 | [Evidence mapper agent](steps/07-evidence-mapper.md) | Tool calling, the agent loop, step caps | Built: run migration 013 |
-| 8 | [Planner + change list](steps/08-planner.md) | Planning with a budget, code-validated output | Not started |
+| 8 | [Planner + change list](steps/08-planner.md) | Planning with a budget, code-validated output | Built |
 | 9 | [Human review + feedback capture](steps/09-human-review.md) | Human in the loop, capturing signal | Not started |
 | 10 | [Writer with tools](steps/10-writer-agent.md) | Self-correction with tools vs an LLM critic | Not started |
 | 11 | [Port to LangGraph](steps/11-langgraph-port.md) | What a framework buys you: graph, interrupts, checkpoints | Not started |

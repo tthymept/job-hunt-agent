@@ -51,6 +51,7 @@ OWN hierarchy and section names -- do not force it into a fixed template.
 Return ONLY valid JSON (no markdown fences, no commentary) matching this shape:
 
 {
+  "header_line": "the one line under the name and contact details that states focus areas and dates, e.g. 'AI Engineering · Data Engineering | Summer 2027 (May - Jul)', exactly as written. Use null if the CV has none.",
   "sections": [
     {
       "title": "the section heading exactly as it appears in the CV, e.g. 'Skills & Proficiencies', 'Internship Experience', 'Achievements & Leadership', 'Certifications' -- use whatever this CV actually calls it",

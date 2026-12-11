@@ -31,6 +31,9 @@ class TailorState(BaseModel):
     fit: dict | None = None                 # map_evidence: score, tier, must-have gaps
     # map_evidence: embeddings made in this run for facts that had none, so they can be saved
     new_fact_embeddings: dict[int, list[float]] = {}
+    plan_draft: dict | None = None          # plan_changes: the planner's ChangePlan, before checks
+    replanned: bool = False                 # plan_changes: asked again because of the line budget
+    plan: dict | None = None                # verify_plan: verdict, change cards, keep as is
     tailored: dict | None = None            # write_suggestions: the tailor agent's output
     suggestions: list[dict] | None = None   # check_rules: what the drawer shows
 

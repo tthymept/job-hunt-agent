@@ -13,6 +13,7 @@ are scored the same way.
     pipeline_v1    the step-by-step pipeline (step 6), with today's writer inside
     pipeline_v2    + the evidence mapper agent (step 7)
     pipeline_v2_retrieval   the same, with plain retrieval instead of the agent
+    pipeline_v3    the planner instead of the classic writer (step 8)
 """
 
 import contextlib
@@ -29,7 +30,8 @@ from job_hunt_agent import tailor_agent
 from job_hunt_agent.cv_tailor import llm
 from job_hunt_agent.cv_tailor.embeddings import embed_texts
 from job_hunt_agent.cv_tailor.evidence import fit_score, map_with_retrieval, requirements_to_map
-from job_hunt_agent.cv_tailor.pipeline import PIPELINE_V1, PIPELINE_V2, RunContext, run_pipeline
+from job_hunt_agent.cv_tailor.pipeline import PIPELINE_V1, PIPELINE_V2, PIPELINE_V3, RunContext, run_pipeline
+from job_hunt_agent.cv_tailor.planner import apply_changes, cards_to_changes
 from job_hunt_agent.cv_tailor.rules import CheckContext
 from job_hunt_agent.cv_tailor.state import TailorState
 
@@ -119,8 +121,15 @@ def run_engine(case: Case, client, nodes) -> tuple[dict, dict]:
         tailor_agent.client, tailor_agent._embedding_cache, llm.client = old
     if state.stopped_reason:
         raise RuntimeError(state.stopped_reason)
-    cv, _ = tailor_agent.apply_rewrites(state.tailored)
     notes = {"steps": [f"{e['node']}:{e['status']}" for e in ctx.trace]}
+    if state.plan is not None:
+        # The planner's changes that passed every check (not "confirm first")
+        usable = [c for c in state.plan["changes"] if c["status"] == "ok"]
+        cv = apply_changes(case.master_cv, cards_to_changes(usable))
+        notes["plan_changes"] = len(state.plan["changes"])
+        notes["plan_confirm_first"] = len(state.plan["changes"]) - len(usable)
+    else:
+        cv, _ = tailor_agent.apply_rewrites(state.tailored)
     if state.evidence:
         notes["evidence_coverage"] = sum(e["strength"] != "gap" for e in state.evidence) / len(state.evidence)
         notes["evidence_tool_calls"] = sum(len(e.get("tools", [])) for e in ctx.trace)
@@ -137,6 +146,12 @@ def run_pipeline_v2(case: Case, client) -> tuple[dict, dict]:
     """Step 7: adds the evidence mapper agent (the writer doesn't use its
     evidence yet, so the CV scores match v1; compare evidence coverage and cost)."""
     return run_engine(case, client, PIPELINE_V2)
+
+
+def run_pipeline_v3(case: Case, client) -> tuple[dict, dict]:
+    """Step 8: the planner replaces the classic writer. The CV scored is the
+    master CV with the changes that passed every check."""
+    return run_engine(case, client, PIPELINE_V3)
 
 
 def map_evidence_retrieval(state: TailorState, ctx: RunContext) -> TailorState:
@@ -164,6 +179,7 @@ PIPELINES = {
     "pipeline_v1": run_pipeline_v1,
     "pipeline_v2": run_pipeline_v2,
     "pipeline_v2_retrieval": run_pipeline_v2_retrieval,
+    "pipeline_v3": run_pipeline_v3,
 }
 # Free to run, so they're always included in the summary for reference
 REFERENCE_PIPELINES = ("your_final", "no_change")

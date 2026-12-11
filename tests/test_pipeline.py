@@ -275,7 +275,7 @@ def test_starting_a_run_saves_it_queued_and_runs_it_in_the_background(monkeypatc
     monkeypatch.setattr(api, "execute_run", lambda uid, tid, run: started.append((tid, run["runId"])))
     res = client.post("/api/tracker/3/tailor-run", json={"tailorAnyway": True}).json()["run"]
     assert res["status"] == "queued" and res["tailorAnyway"] is True
-    assert [n["node"] for n in res["nodes"]] == ["read_jd", "check_fit", "map_evidence", "write_suggestions", "check_rules"]
+    assert [n["node"] for n in res["nodes"]] == ["read_jd", "check_fit", "map_evidence", "plan_changes", "verify_plan"]
     assert {n["status"] for n in res["nodes"]} == {"pending"}
     assert started == [(3, res["runId"])]
 
@@ -311,7 +311,7 @@ def test_guests_cannot_see_or_start_runs(monkeypatch):
 
 def test_execute_run_saves_progress_then_the_result(monkeypatch):
     db = fake_db(monkeypatch)
-    monkeypatch.setattr(api, "rule_context", lambda uid: CheckContext())
+    monkeypatch.setattr(api, "run_rules", lambda uid: (CheckContext(), []))
     monkeypatch.setattr(pipeline, "parse_jd", lambda *a: jd())
 
     def suggest(state, ctx):
@@ -338,7 +338,7 @@ def test_execute_run_saves_a_failure_instead_of_raising(monkeypatch):
     def broken(uid):
         raise RuntimeError("database down")
 
-    monkeypatch.setattr(api, "rule_context", broken)
+    monkeypatch.setattr(api, "run_rules", broken)
     run = {"runId": "r9", "status": "queued", "tailorAnyway": False, "startedAt": NOW.isoformat(), "nodes": []}
     api.execute_run(1, 3, run)
     final = [u["tailor_run"] for t, u in db.updates if "tailor_run" in u][-1]

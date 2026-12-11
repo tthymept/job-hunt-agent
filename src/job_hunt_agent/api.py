@@ -1624,15 +1624,21 @@ def load_rules(uid: int) -> list[dict]:
     return rules
 
 
-def rule_context(uid: int) -> CheckContext:
-    """The checks to run for this user. The defaults if their rules can't be
-    loaded (e.g. before migrations/010_user_rules.sql is run), so the
-    dashboard never breaks over a rule badge."""
+def run_rules(uid: int) -> tuple[CheckContext, list[dict]]:
+    """The user's rules: the checks to run, and the rules as saved (for
+    prompts). The defaults if they can't be loaded (e.g. before
+    migrations/010_user_rules.sql is run), so nothing breaks over a rule."""
     try:
-        return context_from_rules(load_rules(uid))
+        rows = load_rules(uid)
+        return context_from_rules(rows), rows
     except Exception as e:
         print(f"Could not load the user's rules, using the defaults: {e}")
-        return CheckContext()
+        return CheckContext(), []
+
+
+def rule_context(uid: int) -> CheckContext:
+    """The checks to run for this user (see run_rules)."""
+    return run_rules(uid)[0]
 
 
 def rule_payload(rule: dict) -> dict:
@@ -1962,7 +1968,8 @@ def run_and_save(uid: int, tracking_id: int, run: dict) -> None:
             run.update(status="running", nodes=trace, currentNode=current)
             save_run(uid, tracking_id, run)
 
-        ctx = RunContext(rules=rule_context(uid), on_progress=progress)
+        rules, rule_rows = run_rules(uid)
+        ctx = RunContext(rules=rules, rule_rows=rule_rows, on_progress=progress)
         state = run_pipeline(state, TAILOR_PIPELINE, ctx)
         if state.jd_profile_is_new:
             save_jd_profile(uid, tracking_id, description, state.jd_profile)
@@ -1978,7 +1985,7 @@ def run_and_save(uid: int, tracking_id: int, run: dict) -> None:
             nodes=ctx.trace,
             usage={"llmCalls": used.calls, "tokensIn": used.tokens_in, "tokensOut": used.tokens_out},
             result={"suggestions": state.suggestions, "eligibility": state.eligibility,
-                    "evidence": state.evidence, "fit": state.fit},
+                    "evidence": state.evidence, "fit": state.fit, "plan": state.plan},
         )
     except Exception as e:
         print(f"Tailoring run {run['runId']} failed: {e}")

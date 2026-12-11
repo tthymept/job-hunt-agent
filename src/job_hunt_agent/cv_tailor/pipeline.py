@@ -29,7 +29,11 @@ from job_hunt_agent.cv_tailor.embeddings import embed_texts
 from job_hunt_agent.cv_tailor.evidence import check_evidence, fit_score, map_with_agent, requirements_to_map
 from job_hunt_agent.cv_tailor.jd_parser import parse_jd
 from job_hunt_agent.cv_tailor.llm import Budget, BudgetExceeded, RateLimited, budget_scope
-from job_hunt_agent.cv_tailor.rules import CheckContext
+from job_hunt_agent.cv_tailor.default_rules import DEFAULT_RULES
+from job_hunt_agent.cv_tailor.planner import (
+    ChangePlan, budget_note, check_plan, draft_plan, line_growth, make_verdict,
+)
+from job_hunt_agent.cv_tailor.rules import CheckContext, rules_for_prompt
 from job_hunt_agent.cv_tailor.state import TailorState
 from job_hunt_agent.cv_tailor.suggestions import tailored_groups
 
@@ -45,6 +49,8 @@ MAX_TOKENS = 150_000
 @dataclass
 class RunContext:
     rules: CheckContext
+    # The user's rules as saved (users.rules), for prompts. Empty: the default pack.
+    rule_rows: list[dict] = field(default_factory=list)
     budget: Budget = field(default_factory=lambda: Budget(MAX_LLM_CALLS, MAX_TOKENS))
     # Called with (trace, current node name or None) whenever the trace changes
     on_progress: Callable[[list[dict], str | None], None] | None = None
@@ -124,6 +130,39 @@ def map_evidence(state: TailorState, ctx: RunContext) -> TailorState:
     return state
 
 
+def plan_changes(state: TailorState, ctx: RunContext) -> TailorState:
+    """The planner (planner.py): one call for a short change list. If the plan
+    would make the CV longer, it's asked once more with the numbers."""
+    rows = ctx.rule_rows or [{**r, "active": True} for r in DEFAULT_RULES]
+    rule_texts = rules_for_prompt(rows, state.jd_profile.company_type)
+    args = (state.cv, state.jd_profile, state.evidence, state.facts, rule_texts, ctx.rules, state.me)
+    plan = draft_plan(*args)
+    over_by = line_growth(state.cv, plan, ctx.rules)
+    if over_by > 0:
+        plan = draft_plan(*args, retry_note=budget_note(plan, over_by))
+        state.replanned = True
+    state.plan_draft = plan.model_dump()
+    ctx.note(f"{len(plan.changes)} changes drafted"
+             + (" (asked again: the first plan made the CV longer)" if state.replanned else ""))
+    return state
+
+
+def verify_plan(state: TailorState, ctx: RunContext) -> TailorState:
+    """Code checks every change (planner.check_plan), then gives the verdict."""
+    plan = ChangePlan.model_validate(state.plan_draft)
+    cards, keep, dropped = check_plan(plan, state.cv, state.facts, ctx.rules)
+    over_by = line_growth(state.cv, plan, ctx.rules)
+    verdict = make_verdict(cards, over_by)
+    state.plan = {"verdict": verdict, "changes": cards, "keepAsIs": keep,
+                  "lineDelta": over_by, "dropped": dropped}
+    confirm = sum(c["status"] == "confirm_first" for c in cards)
+    breaking = sum(any(i["severity"] == "hard" for i in c["issues"]) for c in cards)
+    ctx.note(("Ready to send" if verdict["status"] == "ready" else f"{verdict['mustFix']} must-fix")
+             + f" · {len(cards)} changes · {confirm} confirm first · {breaking} break a hard rule"
+             + f" · {len(dropped)} dropped (bad target) · lines {over_by:+d}")
+    return state
+
+
 def write_suggestions(state: TailorState, ctx: RunContext) -> TailorState:
     # The classic agent calls Gemini through its own MeteredClient, so its
     # calls get retries and count against this run's budget too
@@ -148,6 +187,8 @@ LABELS = {
     "read_jd": "Reading the job description",
     "check_fit": "Checking eligibility",
     "map_evidence": "Matching your facts",
+    "plan_changes": "Planning changes",
+    "verify_plan": "Checking the plan",
     "write_suggestions": "Writing suggestions",
     "check_rules": "Checking your rules",
 }
@@ -157,8 +198,11 @@ PIPELINE_V1: list[Node] = [read_jd, check_fit, write_suggestions, check_rules]
 # Version 2 (step 7): adds the evidence mapper agent. Later steps replace
 # nodes; the runner stays the same.
 PIPELINE_V2: list[Node] = [read_jd, check_fit, map_evidence, write_suggestions, check_rules]
+# Version 3 (step 8): the planner replaces the classic writer. About 1 call
+# instead of one per CV entry.
+PIPELINE_V3: list[Node] = [read_jd, check_fit, map_evidence, plan_changes, verify_plan]
 # What the app runs
-PIPELINE = PIPELINE_V2
+PIPELINE = PIPELINE_V3
 
 
 # ---------------------------------------------------------------------------

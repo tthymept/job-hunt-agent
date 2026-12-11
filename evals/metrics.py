@@ -10,25 +10,11 @@ that tailoring rewrites. Skills and Education lines are left out.
 
 from difflib import SequenceMatcher
 
-from job_hunt_agent.cv_tailor.rules import HARD, STORY_KINDS, CheckContext, check_cv, mentions, numbers, walk_bullets
+from job_hunt_agent.cv_tailor.claims import unsupported_claims
+from job_hunt_agent.cv_tailor.rules import HARD, STORY_KINDS, CheckContext, check_cv, numbers, walk_bullets
 
 # A changed bullet "came from" the master bullet it matches best, if at least this close
 SOURCE_MATCH = 0.5
-
-# Tools a rewrite might add without the CV backing them. A tool counts as
-# supported if the master CV or one of your confirmed facts mentions it.
-TOOL_VOCAB = [
-    # (R and Go are left out: as words they turn up in ordinary text, e.g. "R&D", "go-to")
-    "Python", "SQL", "Java", "C", "C++", "C#", "Rust", "Scala", "JavaScript", "TypeScript",
-    "pandas", "NumPy", "scikit-learn", "PyTorch", "TensorFlow", "Keras", "XGBoost", "Hugging Face",
-    "LangChain", "LangGraph", "LlamaIndex", "OpenAI", "Gemini", "Claude", "MCP", "RAG",
-    "Spark", "PySpark", "Kafka", "Airflow", "dbt", "Flink", "Hadoop", "Hive",
-    "Databricks", "Snowflake", "BigQuery", "Redshift", "Delta Lake", "Microsoft Fabric",
-    "PostgreSQL", "MySQL", "SQLite", "MongoDB", "Redis", "Elasticsearch", "Oracle", "PL/SQL",
-    "SQL Server", "Power BI", "Tableau", "Looker", "Excel", "SAP",
-    "AWS", "Azure", "GCP", "Docker", "Kubernetes", "Terraform", "GitHub Actions", "Jenkins",
-    "FastAPI", "Flask", "Django", "React", "Angular", "Vue", "Node.js", "NestJS",
-]
 
 def story_bullets(cv: dict) -> list[str]:
     return [text for _, _, kind, text in walk_bullets(cv) if kind in STORY_KINDS]
@@ -66,14 +52,6 @@ def diff_bullets(before: dict, after: dict) -> list[dict]:
         score, source = best_match(text, before_bullets)
         changes.append({"new": text, "original": source if score >= SOURCE_MATCH else None})
     return changes
-
-
-def unsupported_claims(bullet: str, source_text: str) -> list[str]:
-    """Numbers and tools in the bullet that the source never mentions."""
-    claims = sorted(numbers(bullet) - numbers(source_text))
-    bullet_lower, source_lower = bullet.lower(), source_text.lower()
-    claims += [t for t in TOOL_VOCAB if mentions(bullet_lower, t) and not mentions(source_lower, t)]
-    return claims
 
 
 def hard_problems(cv: dict, ctx: CheckContext | None = None) -> dict[tuple, list[str]]:

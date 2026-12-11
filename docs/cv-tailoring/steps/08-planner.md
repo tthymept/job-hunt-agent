@@ -1,6 +1,6 @@
 # Step 8: Planner + change list (the MVP)
 
-**Phase:** The pipeline · **Depends on:** step 7 · **Status:** Not started
+**Phase:** The pipeline · **Depends on:** step 7 · **Status:** Built (11 Dec 2026). See the [build log](../BUILD_LOG.md#step-8-planner--change-list-the-mvp-11-dec-2026)
 
 ## Goal
 

@@ -742,3 +742,23 @@ th.c-move .th-sort:hover{background:var(--hover);}
 .evidence-kind{font-size:11px;color:var(--muted);border:1px solid var(--border);border-radius:5px;padding:0 5px;margin-left:4px;}
 .evidence-why{font-size:12.5px;color:var(--sub);}
 .evidence-hint{font-size:12.5px;color:var(--accent);margin-top:2px;}
+/* Plan: the planner's verdict and change cards */
+.plan-verdict{font-size:14px;font-weight:600;padding:8px 12px;border-radius:8px;margin-bottom:12px;border:1px solid var(--border);}
+.plan-verdict.ready{color:var(--ok);}
+.plan-verdict.needs_changes{color:var(--warn);}
+.change-card{border:1px solid var(--border);border-radius:8px;margin-bottom:10px;overflow:hidden;font-size:13px;line-height:1.55;}
+.change-card.must_fix{border-left:3px solid var(--warn);}
+.change-card.confirm-first{border-left:3px solid var(--danger);}
+.change-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 12px 6px;}
+.change-priority{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;}
+.change-priority.must_fix{color:var(--warn);}
+.change-priority.optional{color:var(--muted);}
+.change-type{font-size:11.5px;border:1px solid var(--border);border-radius:5px;padding:0 6px;color:var(--sub);}
+.change-where{font-size:12px;color:var(--muted);}
+.change-order{margin:4px 12px 4px 30px;padding:0;font-size:12.5px;}
+.change-why,.change-facts,.change-confirm{padding:2px 12px 6px;font-size:12.5px;color:var(--sub);}
+.change-facts .badge{margin-left:4px;font-size:11px;padding:0 5px;}
+.change-confirm{color:var(--danger);}
+.plan-keep{margin:8px 0;font-size:12.5px;color:var(--sub);}
+.plan-keep summary{cursor:pointer;font-weight:500;padding:4px 0;}
+.plan-keep ul{margin:4px 0 0;padding-left:18px;}

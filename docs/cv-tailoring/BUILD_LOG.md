@@ -541,3 +541,73 @@ Final run: 16 facts, 0 dropped, about 2,700 tokens. Every fact read correctly.
 - The embedding cache table became a column on the facts (the fewer-tables revision).
 
 **Next**: Step 8, the planner: turns the evidence into a change list with exact replacement text. This is the MVP.
+
+---
+
+## Step 8: Planner + change list, the MVP (11 Dec 2026)
+
+**Status**: built and tested, not yet tried in the browser. No migration. Use it with **Tailor my CV** (New) on a job.
+
+**What we built**
+- **The planner** (`cv_tailor/planner.py`): **one AI call** that sees the CV (with ids and line counts), the job, the evidence from step 7, your confirmed facts, your rules for this company type and your availability. It returns a short change list: rewrite, add, cut, skills line, header, or reorder, each with exact text, a one-line reason, must-fix or optional, and the facts it uses. Plus a "keep as is" list.
+- **Not an agent, on purpose.** Nothing needs looking up, so one well-fed call does the job; a loop would add cost and nothing else.
+- **Code checks every change** (`check_plan`):
+  - the target (bullet, entry, section) must exist, or the change is dropped
+  - the new text is checked against your rules (badges)
+  - every number and tool must be in the bullet it replaces or a cited confirmed fact, or the change is **"check before using"**
+  - **all of a bullet's numbers must come from one source**, so one piece of work's results can't be claimed for another
+  - a bullet's facts must be from **that entry's project**
+- **Line budget** (code): the plan may not make the CV longer. If it does, the planner is asked once more with the numbers; if it's still longer, a must-fix "Length" card says by how much.
+- **Verdict** (code): no must-fix gives **"Ready to send"** plus at most 3 optional tweaks (more behind a button); otherwise **"N must-fix changes"**.
+- **Pipeline v3**: `read_jd → check_fit → map_evidence → plan_changes → verify_plan`. The planner replaces the classic writer, so a run drops from ~16 AI calls to ~9 (7 of them the evidence agent).
+- **Drawer**: the plan view with the verdict, change cards (was / now, reason, facts used, rule badges, a red "check before using" note when needed, copy buttons) and a collapsible "Keep as is".
+- **Extraction** now also reads the CV's header line (on the next upload).
+- **Evals**: `pipeline_v3` scores the master CV with every change that passed the checks. The claim checker moved to `cv_tailor/claims.py`, shared by the app and the evals.
+
+**Tried for real** (your September CV, your spec's facts, a made-up BI internship)
+
+The first run showed what the checks were missing:
+
+| Problem in the plan | Fix |
+| --- | --- |
+| A rewrite described the **master data platform** (fact 1) but kept "**86% and runtime 37%**", the results of *different* work. Every number existed in some source, so the claim check passed. | Code: all of a bullet's numbers must come from **one** source, or it's "check before using" |
+| A text-to-SQL agent bullet (your Analyst Agent project) was **added under Rabbit Start Quickathon**, because that CV has no Analyst Agent entry | Code: a bullet's facts must be from that entry's project. Prompt: never put a bullet under another project |
+| **7 of 7** changes marked must-fix | Prompt: must-fix only for what would hurt this application; most changes optional |
+| Still 3 lines too long after the re-ask | (The budget card caught it, as designed) |
+
+Second run (with your availability, which also made the fit check **block** the 10-week JD; the run went on with "Tailor anyway"):
+
+| Step | AI calls | Time | Note |
+| --- | --- | --- | --- |
+| Reading the JD | 1 | 2.2 s | bi_analytics, 4 requirements |
+| Checking eligibility | 0 | 0 s | blocked (tailoring anyway) |
+| Matching your facts | 7 | 6.8 s | 3 strong, 1 gap · Tier A (86%) |
+| Planning changes | 1 | 2.6 s | 5 changes, no re-ask needed |
+| Checking the plan | 0 | 0 s | 4 must-fix · 0 check-first · 3 break a hard rule · lines −1 |
+
+- The header became "Data Engineering · Business Intelligence | Summer 2027 (May - Jul)", with dates from your About me.
+- Each rewrite took its results from a single fact, nothing went under the wrong project, and the CV got a line shorter.
+- 3 rewrites leave a short second line: the badges show it, and step 10's writer is what fixes that.
+- The planner still marks most changes must-fix, so it leans cautious.
+
+**What I learned**
+- **"Every number exists somewhere" isn't the same as "every number is true here".** Checking claims one by one missed numbers moved between pieces of work. The fix was a stronger code check (one source per bullet), not a better prompt.
+- **Not everything should be an agent.** The planner needs judgement but no lookups, so one call plus code checks is simpler, cheaper and easier to test.
+- **LLMs are bad at arithmetic constraints, code is good at them.** Counting lines and keeping the page budget is code's job; the planner just gets told the numbers.
+- **Reading real output beats guessing.** Every check added in this step came from reading one run's plan.
+
+**Files changed**
+- `src/job_hunt_agent/cv_tailor/planner.py`, `claims.py` (new); `pipeline.py` (`plan_changes`, `verify_plan`, `PIPELINE_V3`, rules for prompts); `state.py`; `llm.py` (`planner` model)
+- `src/job_hunt_agent/api.py`: runs get your saved rules; the result includes the plan
+- `src/job_hunt_agent/extract_agent.py`: reads the header line
+- `front-end/src/v2/Plan.jsx` (new), `TailorRun.jsx`, `Suggestions.jsx` (exports), `v2.css`
+- `evals/pipelines.py` (`pipeline_v3`), `evals/metrics.py` (uses `claims.py`)
+- `tests/test_planner.py` (new, 18 tests); `tests/test_pipeline.py` updated
+
+**Changed from the plan**
+- No bullet "move" type yet (rewrite, add, cut, skills, header, reorder cover the spec's change list).
+- The "confirm first" state covers two new code checks (one source per bullet, same project), not only unsupported claims.
+- Adding a whole new project entry isn't supported yet: the planner is told not to put a bullet under another project instead.
+- The cards are read-only; accept / edit / reject is step 9.
+
+**Next**: Step 9, human review: accept, edit or reject each change, a live rule check while editing, and your decisions saved for learning later.

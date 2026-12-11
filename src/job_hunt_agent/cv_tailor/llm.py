@@ -39,6 +39,7 @@ MODELS = {
     "jd_parse": DEFAULT_MODEL,
     "evidence_search": DEFAULT_MODEL,   # the evidence mapper's tool-calling loop
     "evidence_answer": DEFAULT_MODEL,   # ...and its final answer
+    "planner": DEFAULT_MODEL,
 }
 
 # Seconds to wait before each retry when Gemini says "too many requests" (429)
