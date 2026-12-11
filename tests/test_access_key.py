@@ -45,7 +45,7 @@ def test_guest_sees_only_the_first_tracked_jobs(monkeypatch):
         data = rows
 
     monkeypatch.setattr(api.supabase, "table", lambda name: FakeQuery())
-    monkeypatch.setattr(api, "reshape_tracker_row", lambda row, locked=False: {"id": row["tracking_id"]})
+    monkeypatch.setattr(api, "reshape_tracker_row", lambda row, locked=False, ctx=None: {"id": row["tracking_id"]})
     monkeypatch.setattr(api, "load_tabs", lambda uid: [{"tab_id": 7, "name": "My jobs", "enabled": True, "is_default": True}])
 
     guest = client.get("/api/tracker", headers={"X-Guest": "1"})

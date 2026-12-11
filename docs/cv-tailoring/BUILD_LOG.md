@@ -271,3 +271,96 @@ Final run: 16 facts, 0 dropped, about 2,700 tokens. Every fact read correctly.
 - A job's tech-stack line ("Microsoft Fabric · PySpark · …") doesn't become facts, because it isn't a bullet. Add those tools as a fact by hand if you want tailoring to use them.
 
 **Next**: Step 4, rules per user (move the rule checker's rules into the database, with a Rules tab to turn them on/off and edit them).
+
+---
+
+## Step 4: Rules per user (11 Dec 2026)
+
+**Status**: built and tested. To use it: run `migrations/010_user_rules.sql` in Supabase, then open **My CV → Rules**.
+
+**What we built**
+- Your CV rules moved from code into the database (a JSON list in `users.rules`; first built as a `user_rules` table, see the revision below), one list per user. The first time your rules load, the **default pack** (30 rules from your behaviour spec) is copied in. A default added to the code later is copied in on the next load.
+- Each rule has two parts:
+  - **text**: what the AI is told. Every rule you leave on goes into the prompts (from step 8).
+  - **check** (optional): the code in `rules.py` that verifies it. Hard rules with a check show red badges; style rules with a check show amber ones.
+- The rule checker now runs only the checks you have on, with your settings (characters per line, words to flag, skill aliases).
+- A **Rules** tab on the My CV page.
+- `POST /api/rules/check` checks one line with your rules (for the live check while editing, step 9).
+- Company types from your spec §5 (`tech_ai`, `bi_analytics`, `ai_research`, `finance`, `telecom_hardware`, `energy_industrial`, `it_consulting`). Rules scoped to one of them only apply to those jobs. Step 5's JD parser will sort jobs into the same types.
+- Evals score "hard-rule pass" with your rule settings (`--default-rules` to compare with the defaults).
+
+**The default pack** (`cv_tailor/default_rules.py`)
+
+| Group | Rules | Checked |
+| --- | --- | --- |
+| Hard, checked by code | no colons, no dashes, at most 2 lines, varied verbs, skills backed, header format | every suggestion, red badge |
+| Hard, checked later | one page, own work only, no unused tools, explainable metrics, confirm new claims, academic standing, contact line | from later steps (fact bank, render) |
+| Style, checked by code | action verb first, has a number, no inflated words, section order | amber badge |
+| Style, AI only | bullet shape, plain wording, most relevant first, rename sections, two strong co-curriculars, review style | given to the AI |
+| By company type | one "lead with / demote" rule for each of the 7 types | given to the AI for that type only |
+
+**How you use it**
+1. Run `migrations/010_user_rules.sql` once in the Supabase SQL editor.
+2. **My CV → Rules.**
+   - Untick a rule to turn it off. Its badges disappear the next time you open the dashboard.
+   - ⚙ opens a rule's settings: characters per line and shortest second line, the list of words to flag, other words that show a skill ("Git: GitHub, GitLab").
+   - ✎ edits a style rule's wording. An edited default shows **edited** and a **Reset to default** link.
+   - **+ Add rule** adds your own style rule, for all jobs or one company type. Your rules are tagged **mine** and can be deleted. Defaults can only be turned off.
+
+**Files changed**
+- `migrations/010_user_rules.sql` (new)
+- `src/job_hunt_agent/cv_tailor/default_rules.py` (new): the default pack, company types, settings validation
+- `src/job_hunt_agent/cv_tailor/rules.py`: `CheckContext.active` (which checks run), `context_from_rules()`, `rules_for_prompt()`
+- `src/job_hunt_agent/api.py`: `GET/POST /api/rules`, `PATCH/DELETE /api/rules/{id}`, `POST /api/rules/check`. The dashboard's badges use your rules, and fall back to the defaults if the rules table isn't there yet, so the dashboard can't break over it.
+- `front-end/src/v2/Rules.jsx` (new), `CVPage.jsx` (Rules tab), `v2.css`
+- `evals/metrics.py`, `evals/run.py`: score with your rules
+- `tests/test_user_rules.py` (new, 19 tests); `tests/test_access_key.py` (stub signature); `README.md` API table; step 5 plan uses the new company types
+
+**What I learned**
+- **A rule is data with two faces.** The text is for the AI (it reads instructions), and the check is for code (it verifies). Keeping them on one row means turning a rule off removes it from both places at once.
+- **Hard vs style isn't the same as code vs AI.** Some style rules have a code check (amber badges), and some hard rules can't be checked yet (honesty needs the fact bank, one page needs rendering). The table records both: `kind` and `check_fn`.
+- **Defaults + overrides** make the app multi-user ready without an onboarding flow: everyone starts with the pack and changes only what they disagree with.
+- **Guard what's shared.** The dashboard now loads rules on every visit, so if that fails it falls back to the defaults instead of breaking.
+
+**Changed from the plan**
+- The default pack is a Python file (`default_rules.py`), not YAML, so no new dependency.
+- **Your project names aren't in the defaults.** The spec's company-type heuristics name your own projects (Uni-Copilot, URECA…), and this file is in a public repo. The defaults say what *kind* of work to lead with. Add "Lead with Uni-Copilot for AI product roles" as your own rule in the app, where it stays private.
+- The rule's settings live in its `params` and use the same names as the checker's settings, so they drop straight in.
+- You can add style rules only: a hard rule needs a code check, which only the default pack has.
+- Hard rules' wording can't be edited (it describes their check). They can be turned off, and those with settings can be tuned.
+
+**Not done yet**
+- Migration 010 isn't run, so the Rules tab hasn't been tried in the browser against the real database. Until it's run, the tab shows "run migrations/010_user_rules.sql" and badges use the defaults.
+
+**Next**: Step 5, JD parser + eligibility gate (a fit check card in the drawer: are you eligible for this job, and why).
+
+---
+
+## Revision: fewer tables (11 Dec 2026)
+
+**Why**: you asked whether all the planned tables were needed. They weren't: the plan had 8 new tables.
+
+**The rule we settled on**
+- **Table**: a list of items that other data points at by ID, or that keeps growing. The repo already did this with `status_events`.
+- **Column**: small data that's always loaded and saved as one piece. The repo already did this with `users.cv_structure` and `user_job_tracking.tailored_cv`.
+- At this size (one user, hundreds of rows) neither is faster. The question is which makes the code simpler and safer.
+
+**What changed**
+- **Rules** are now a JSON list in `users.rules`, not a `user_rules` table. The migration hadn't been run, so nothing needed moving. `migrations/010_user_rules.sql` now adds just that column. Rule IDs are strings: a default's ID is its key (e.g. `no_dashes`), and your own rules get `mine-…`. The Rules tab, the badges and the default pack work exactly as before.
+- **The plan** now has **2 new tables** (`fact_bank`, built; `cv_feedback_events`, step 9) plus 6 columns:
+  - `users.rules` (step 4; step 13's proposed rules go here too, marked `proposed`)
+  - `users.eligibility_profile` (step 5)
+  - `user_job_tracking.jd_profile` (step 5)
+  - `user_job_tracking.tailor_run` (step 6: the latest run per job only)
+  - `fact_bank.embedding` (step 7)
+  - `users.profile_run` (step 14)
+- Step 11 will save LangGraph's progress in `tailor_run` with a small custom checkpointer, instead of LangGraph's Postgres one, which creates 3 tables of its own.
+
+**What we gave up**
+- Only the latest tailoring run per job is kept. Your accept/edit/reject decisions still go to `cv_feedback_events`, so learning loses nothing.
+- Saving one rule rewrites the whole list of about 30. Two browser tabs saving at the same moment could overwrite each other, which is fine for a single user.
+
+**What I learned**
+- Choosing between a table and a column depends on **how the data is used** (pointed at? growing? edited one item at a time?), not on how much there is.
+- **Changing a schema is cheapest before the migration runs.** After that, it means moving data too.
+- `fact_bank` stays a table: later steps point at single facts ("this rewrite uses fact #12"), and the database blocks duplicate facts for free.

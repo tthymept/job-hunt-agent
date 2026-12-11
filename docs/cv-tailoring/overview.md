@@ -137,19 +137,18 @@ Guests see that the feature exists, but facts, rules, runs and change lists are 
 
 ## Data model (new tables)
 
-Migration numbers are set when each step is built.
+Migration numbers are set when each step is built. The rule: a **table** for lists of items that other data points at or that keep growing; a **column** for data that's small and saved as one piece. That keeps the whole upgrade to **2 new tables** (plus 6 columns).
 
-| Table | Step | Holds |
-| --- | --- | --- |
-| `fact_bank` | 3 | one atomic, user-confirmable fact: text, project/role, tools, metrics, source type/ref, confirmed |
-| `user_rules` | 4 | hard/soft rule, scope, text, `check_fn` name (hard rules), source default/user/learned, active |
-| `job_profiles` | 5 | parsed JD per description hash (shared across users) |
-| `users.eligibility_profile` | 5 | JSONB: year, graduation, availability, locations, work authorisation |
-| `tailoring_runs` | 6 | run_id, user, tracking row, status, current node, state JSON, trace JSON, tokens, timings |
-| `embedding_cache` | 7 | text hash + model → vector |
-| `cv_feedback_events` | 9 | generated text, final text, action, reason tag, run, change |
-| `rule_proposals` | 13 | proposed rule, evidence (event ids), status pending/approved/dismissed |
-| `profile_questions` | 14 | the GitHub agent's questions and your answers |
+| Where | Type | Step | Holds |
+| --- | --- | --- | --- |
+| `fact_bank` | table | 3 | one atomic, user-confirmable fact: text, project/role, tools, metrics, source, confirmed |
+| `users.rules` | column (JSON list) | 4 | the user's rules: hard/soft, scope, text, `check_fn`, params, source default/user/learned, active. From step 13 also proposed rules waiting for approval. |
+| `users.eligibility_profile` | column | 5 | year, graduation, availability, locations, work authorisation |
+| `user_job_tracking.jd_profile` | column | 5 | the parsed JD for this job, with the hash of the description it came from |
+| `user_job_tracking.tailor_run` | column | 6 | the latest tailoring run for this job: status, current node, state, trace, tokens, timings |
+| `fact_bank.embedding` | column | 7 | the fact's embedding, for fact search |
+| `cv_feedback_events` | table | 9 | each accept / edit / reject: generated text, final text, reason tag, change (from step 13 also its embedding) |
+| `users.profile_run` | column | 14 | the GitHub agent's progress, its questions and your answers |
 
 ## Steps
 
@@ -158,7 +157,7 @@ Migration numbers are set when each step is built.
 | 1 | [Rule checker](steps/01-rule-checker.md) | Deterministic guardrails: code decides | Done |
 | 2 | [Eval harness + baseline](steps/02-eval-harness.md) | Evals before features, baselines, record/replay | Built: needs your cases |
 | 3 | [Fact bank](steps/03-fact-bank.md) | Grounding, provenance, structured output | Built: run migration 009 |
-| 4 | [Rules per user](steps/04-rules-per-user.md) | Rules as data: prompt text vs check function | Not started |
+| 4 | [Rules per user](steps/04-rules-per-user.md) | Rules as data: prompt text vs check function | Built: run migration 010 |
 | 5 | [JD parser + eligibility gate](steps/05-jd-parser-eligibility.md) | LLM extracts, code decides; content-hash caching | Not started |
 | 6 | [Pipeline skeleton + runs](steps/06-pipeline-skeleton.md) | Orchestration, state, tracing, background runs | Not started |
 | 7 | [Evidence mapper agent](steps/07-evidence-mapper.md) | Tool calling, the agent loop, step caps | Not started |

@@ -60,6 +60,9 @@ DEFAULT_SKILL_ALIASES = {
 
 @dataclass
 class CheckContext:
+    """How the checks run for one user. The field names match the `params` of
+    the rules in default_rules.py, so a user's saved settings drop straight in
+    (see context_from_rules)."""
     # A greedy word wrap at 113 characters reproduces every line break in
     # examples/cv.pdf. It's an estimate until step 12 measures rendered lines.
     chars_per_line: int = 113
@@ -67,6 +70,11 @@ class CheckContext:
     orphan_fraction: float = 0.25
     inflated_words: list[str] = field(default_factory=lambda: list(DEFAULT_INFLATED_WORDS))
     skill_aliases: dict[str, list[str]] = field(default_factory=lambda: dict(DEFAULT_SKILL_ALIASES))
+    # The check ids to run (keys of BULLET_CHECKS and CV_CHECKS). None runs them all.
+    active: set[str] | None = None
+
+    def runs(self, check_id: str) -> bool:
+        return self.active is None or check_id in self.active
 
 
 # Hard rules from the spec that can't be checked from the CV text alone yet
@@ -211,8 +219,8 @@ def check_bullet(text: str, kind: str = "experience", ctx: CheckContext | None =
     section_kind), since colons are fine in Skills but not in Experience."""
     ctx = ctx or CheckContext()
     found = []
-    for check, kinds in BULLET_CHECKS.values():
-        if kind in kinds:
+    for check_id, (check, kinds) in BULLET_CHECKS.items():
+        if kind in kinds and ctx.runs(check_id):
             found += check(text, ctx)
     return found
 
@@ -405,6 +413,34 @@ def check_cv(cv: dict, ctx: CheckContext | None = None) -> list[Violation]:
     for location, where, kind, text in walk_bullets(cv):
         for v in check_bullet(text, kind, ctx):
             found.append(Violation(v.rule_id, v.severity, v.message, where, location))
-    for check in CV_CHECKS.values():
-        found += check(cv, ctx)
+    for check_id, check in CV_CHECKS.items():
+        if ctx.runs(check_id):
+            found += check(cv, ctx)
     return found
+
+
+# ---------------------------------------------------------------------------
+# A USER'S RULES -- rows of the user_rules table (see default_rules.py)
+# ---------------------------------------------------------------------------
+def context_from_rules(rows: list[dict]) -> CheckContext:
+    """The CheckContext for a user's saved rules: only the active rules' checks
+    run, and each rule's params (e.g. chars_per_line) replace the defaults."""
+    ctx = CheckContext(active=set())
+    for row in rows:
+        check_id = row.get("check_fn")
+        if not check_id or not row.get("active"):
+            continue
+        ctx.active.add(check_id)
+        for name, value in (row.get("params") or {}).items():
+            if hasattr(ctx, name):
+                setattr(ctx, name, value)
+    # Saved aliases are typed by the user: key them the way check_skills_backed looks them up
+    ctx.skill_aliases = {k.lower(): v for k, v in ctx.skill_aliases.items()}
+    return ctx
+
+
+def rules_for_prompt(rows: list[dict], company_type: str | None = None) -> list[str]:
+    """The text of every active rule that applies to this job, for an LLM
+    prompt: rules for all jobs, plus the ones for this company type."""
+    wanted = {"all", f"company_type:{company_type}"} if company_type else {"all"}
+    return [r["rule_text"] for r in rows if r.get("active") and r.get("scope", "all") in wanted]

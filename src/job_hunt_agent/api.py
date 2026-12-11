@@ -25,8 +25,11 @@ from pydantic import BaseModel
 from supabase import create_client, Client
 from job_hunt_agent.extract_agent import extract_cv_structure
 from job_hunt_agent.tailor_agent import apply_rewrites, tailor_cv
+from job_hunt_agent.cv_tailor.default_rules import COMPANY_TYPES, DEFAULTS_BY_KEY, check_params, is_edited, missing_defaults
 from job_hunt_agent.cv_tailor.facts import find_facts
-from job_hunt_agent.cv_tailor.rules import Violation, check_bullet, check_cv, section_kind
+from job_hunt_agent.cv_tailor.rules import (
+    NOT_CHECKABLE_YET, CheckContext, Violation, check_bullet, check_cv, context_from_rules, section_kind,
+)
 import psycopg2
 import pycountry
 from job_hunt_agent.jobs_manager import add_interest, backfill_new_pair
@@ -489,10 +492,11 @@ def fresh_file_link(path: str) -> dict:
         raise HTTPException(status_code=502, detail="Couldn't get a link to that file from storage.")
     return {"url": url}
 
-def reshape_tracker_row(row: dict, locked: bool = False) -> dict:
+def reshape_tracker_row(row: dict, locked: bool = False, ctx: CheckContext | None = None) -> dict:
     """locked (a guest is looking): leave out the uploaded files and the tailored
     bullets, which are the owner's CV, the edit form's fields, and anything you
-    wrote yourself (notes, contact, stage notes)."""
+    wrote yourself (notes, contact, stage notes). ctx: the user's CV rules, for
+    the rule badges on tailored bullets."""
     job_raw = row.get("jobs") or {}
     overrides = row.get("overrides") or {}
     merged_raw = {**job_raw, **overrides}
@@ -522,7 +526,7 @@ def reshape_tracker_row(row: dict, locked: bool = False) -> dict:
     if tailored:
         try:
             parsed = json.loads(tailored) if isinstance(tailored, str) else tailored
-            bullets = tailored_groups(parsed) if "sections" in parsed else None
+            bullets = tailored_groups(parsed, ctx) if "sections" in parsed else None
         except (ValueError, AttributeError, TypeError):
             bullets = None
 
@@ -569,8 +573,9 @@ def get_tracker(request: Request, response: Response):
     response.headers["X-Total-Count"] = str(total)
     # A row with no tab (added before tabs existed, or its tab was deleted) shows in the default tab
     fallback_tab_id = default_tab(load_tabs(uid))["tab_id"]
+    ctx = None if guest else rule_context(uid)
     return [
-        {**reshape_tracker_row(row, locked=guest), "tabId": row.get("tab_id") or fallback_tab_id}
+        {**reshape_tracker_row(row, locked=guest, ctx=ctx), "tabId": row.get("tab_id") or fallback_tab_id}
         for row in rows
     ]
 
@@ -829,7 +834,7 @@ def generate_bullets(tracking_id: int):
         raise HTTPException(status_code=502, detail="The tailor agent failed (it may be rate limited). Try again in a minute.")
 
     supabase.table("user_job_tracking").update({"tailored_cv": json.dumps(tailored)}).eq("tracking_id", tracking_id).eq("user_id", uid).execute()
-    return {"bullets": tailored_groups(tailored)}
+    return {"bullets": tailored_groups(tailored, rule_context(uid))}
 
 #---
 
@@ -1317,26 +1322,27 @@ def issue_payload(v: Violation) -> dict:
     return {"ruleId": v.rule_id, "severity": v.severity, "message": v.message}
 
 
-def rewrite_issues(tailored: dict) -> dict[tuple[int, int, int], list[dict]]:
+def rewrite_issues(tailored: dict, ctx: CheckContext | None = None) -> dict[tuple[int, int, int], list[dict]]:
     """Checks the CV as it would read with every paired rewrite in place, and
     returns the rule problems on each rewritten bullet, keyed by its position.
     Rules that compare bullets count too, e.g. a rewrite opening with a verb
     that another bullet already opens with."""
     cv, rewritten = apply_rewrites(tailored)
     issues = {}
-    for v in check_cv(cv):
+    for v in check_cv(cv, ctx):
         if v.location in rewritten:
             issues.setdefault(v.location, []).append(issue_payload(v))
     return issues
 
 
-def tailored_groups(tailored: dict) -> list[dict]:
+def tailored_groups(tailored: dict, ctx: CheckContext | None = None) -> list[dict]:
     """Turns the tailor agent's sections -> entries output into
     [{label, lines: [{text, original, issues}]}] groups for the drawer: one group
     per CV entry that was tailored. `original` is the CV line a rewrite came
     from, or None for results saved before rewrites were paired with their
-    lines. `issues` are the rule problems found in the rewrite (cv_tailor/rules.py)."""
-    issues_at = rewrite_issues(tailored)
+    lines. `issues` are the rule problems found in the rewrite (cv_tailor/rules.py),
+    under the user's rules (ctx; the defaults if None)."""
+    issues_at = rewrite_issues(tailored, ctx)
     groups = []
     for si, section in enumerate(tailored.get("sections", [])):
         kind = section_kind(section.get("title"))
@@ -1360,7 +1366,7 @@ def tailored_groups(tailored: dict) -> list[dict]:
                     line["issues"] = issues_at.get((si, ei, bullets.index(line["original"])), [])
                 else:
                     # No place in the CV to put it: check the line on its own
-                    line["issues"] = [issue_payload(v) for v in check_bullet(line["text"], kind)]
+                    line["issues"] = [issue_payload(v) for v in check_bullet(line["text"], kind, ctx)]
             heading = (entry.get("heading") or "").strip()
             sub = entry.get("subheading")
             label = f"{heading} — {sub}" if sub else heading
@@ -1640,6 +1646,177 @@ def delete_fact(fact_id: int):
     if not rows:
         raise HTTPException(status_code=404, detail="Fact not found.")
     return {"deleted": fact_id}
+
+
+# ---------- CV rules ----------
+# The rules CV tailoring follows (cv_tailor/default_rules.py), kept as one JSON
+# list in users.rules. Every user starts with the default pack; defaults can be
+# turned off or adjusted, and rules the user adds can be deleted.
+
+MAX_RULE_CHARS = 500
+MAX_RULES = 200
+
+
+def save_rules(uid: int, rules: list[dict]) -> None:
+    supabase.table("users").update({"rules": rules}).eq("user_id", uid).execute()
+
+
+def load_rules(uid: int) -> list[dict]:
+    """The user's rules, copying in any default rule they don't have yet."""
+    rows = supabase.table("users").select("rules").eq("user_id", uid).execute().data
+    rules = (rows[0].get("rules") if rows else None) or []
+    missing = missing_defaults({r["rule_key"] for r in rules if r.get("rule_key")})
+    if missing:
+        # A default's id is its key, which never changes
+        rules = rules + [{**r, "id": r["rule_key"], "source": "default", "active": True} for r in missing]
+        save_rules(uid, rules)
+    return rules
+
+
+def rule_context(uid: int) -> CheckContext:
+    """The checks to run for this user. The defaults if their rules can't be
+    loaded (e.g. before migrations/010_user_rules.sql is run), so the
+    dashboard never breaks over a rule badge."""
+    try:
+        return context_from_rules(load_rules(uid))
+    except Exception as e:
+        print(f"Could not load the user's rules, using the defaults: {e}")
+        return CheckContext()
+
+
+def rule_payload(rule: dict) -> dict:
+    if rule.get("check_fn"):
+        checked = "code"
+    elif rule.get("rule_key") in NOT_CHECKABLE_YET:
+        checked = "later"
+    else:
+        checked = None  # an instruction for the LLM only
+    return {
+        "id": rule["id"],
+        "key": rule.get("rule_key"),
+        "kind": rule["kind"],
+        "scope": rule.get("scope") or "all",
+        "text": rule["rule_text"],
+        "checked": checked,
+        "params": rule.get("params") or {},
+        "source": rule["source"],
+        "active": rule["active"],
+        "edited": is_edited(rule),
+    }
+
+
+def find_rule(rules: list[dict], rule_id: str) -> dict:
+    for rule in rules:
+        if rule["id"] == rule_id:
+            return rule
+    raise HTTPException(status_code=404, detail="Rule not found.")
+
+
+def clean_scope(scope: str | None) -> str:
+    scope = (scope or "all").strip()
+    if scope != "all" and scope.removeprefix("company_type:") not in COMPANY_TYPES:
+        raise HTTPException(status_code=400, detail="Unknown company type.")
+    return scope
+
+
+@app.get("/api/rules")
+def list_rules(request: Request):
+    # The rules describe the owner's CV and preferences, so a guest gets none
+    if is_guest(request):
+        return {"rules": [], "companyTypes": COMPANY_TYPES, "locked": True}
+    return {"rules": [rule_payload(r) for r in load_rules(get_current_user_id())], "companyTypes": COMPANY_TYPES}
+
+
+class NewRuleBody(BaseModel):
+    text: str
+    scope: str = "all"
+
+
+@app.post("/api/rules")
+def add_rule(body: NewRuleBody):
+    """A rule the user writes is a soft rule (an instruction for the LLM): a
+    hard rule needs a check in code, which only the default pack has."""
+    uid = get_current_user_id()
+    text = clean_text(body.text, MAX_RULE_CHARS, "rule")
+    if not text:
+        raise HTTPException(status_code=400, detail="Write the rule first.")
+    rules = load_rules(uid)
+    if len(rules) >= MAX_RULES:
+        raise HTTPException(status_code=400, detail=f"You can have up to {MAX_RULES} rules.")
+    rule = {
+        "id": f"mine-{uuid.uuid4().hex[:10]}", "rule_key": None, "kind": "soft", "scope": clean_scope(body.scope),
+        "rule_text": text, "check_fn": None, "params": {}, "source": "user", "active": True,
+    }
+    save_rules(uid, rules + [rule])
+    return rule_payload(rule)
+
+
+class RuleUpdateBody(BaseModel):
+    active: bool | None = None
+    text: str | None = None
+    scope: str | None = None
+    params: dict | None = None
+    # Put a default rule's wording and settings back to the pack's
+    reset: bool = False
+
+
+@app.patch("/api/rules/{rule_id}")
+def update_rule(rule_id: str, body: RuleUpdateBody):
+    uid = get_current_user_id()
+    rules = load_rules(uid)
+    rule = find_rule(rules, rule_id)
+    default = DEFAULTS_BY_KEY.get(rule.get("rule_key"))
+    changes = {}
+    if body.active is not None:
+        changes["active"] = body.active
+    if body.reset:
+        if not default:
+            raise HTTPException(status_code=400, detail="Only a default rule can be reset.")
+        changes |= {"rule_text": default["rule_text"], "params": default["params"]}
+    if body.text is not None:
+        # A hard rule's wording describes its check in code, so it stays as it is
+        if rule["kind"] == "hard":
+            raise HTTPException(status_code=400, detail="A hard rule's wording can't be changed. Turn it off instead.")
+        text = clean_text(body.text, MAX_RULE_CHARS, "rule")
+        if not text:
+            raise HTTPException(status_code=400, detail="A rule can't be empty.")
+        changes["rule_text"] = text
+    if body.scope is not None:
+        if default:
+            raise HTTPException(status_code=400, detail="A default rule's company type can't be changed.")
+        changes["scope"] = clean_scope(body.scope)
+    if body.params is not None:
+        try:
+            changes["params"] = check_params(rule.get("rule_key"), body.params)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+    rule.update(changes)
+    save_rules(uid, rules)
+    return rule_payload(rule)
+
+
+@app.delete("/api/rules/{rule_id}")
+def delete_rule(rule_id: str):
+    uid = get_current_user_id()
+    rules = load_rules(uid)
+    rule = find_rule(rules, rule_id)
+    if rule["source"] == "default":
+        raise HTTPException(status_code=400, detail="A default rule can't be deleted. Turn it off instead.")
+    save_rules(uid, [r for r in rules if r["id"] != rule_id])
+    return {"deleted": rule_id}
+
+
+class CheckTextBody(BaseModel):
+    text: str
+    # The kind of section the line sits in (see rules.section_kind)
+    kind: str = "experience"
+
+
+@app.post("/api/rules/check")
+def check_text(body: CheckTextBody):
+    """The user's rules applied to one line, e.g. while they edit a bullet."""
+    ctx = rule_context(get_current_user_id())
+    return {"issues": [issue_payload(v) for v in check_bullet(body.text, body.kind, ctx)]}
 
 
 # ---------- Search interests ----------

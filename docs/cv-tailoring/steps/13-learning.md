@@ -23,9 +23,9 @@ Use the feedback events in two ways. (1) **Rule proposals**: spot repeated patte
 | Edits consistently shorten text (median −20%+) | soft: "Keep bullets shorter than the drafts" |
 | Repeated `reason_tag` on similar changes | an LLM call summarises those events into one candidate rule sentence; it's tagged *learned* |
 
-`rule_proposals(proposal_id, user_id, kind, rule_text, check_fn, params, evidence_event_ids, status 'pending'|'approved'|'dismissed', created_at)`. A dismissed proposal isn't proposed again unless new evidence doubles.
+A proposal is a rule in `users.rules` with `source='learned'`, `status='proposed'`, `active=false` and `evidence_event_ids`. Approving sets it active; dismissing sets `status='dismissed'`, and it isn't proposed again unless new evidence doubles.
 
-**Few-shot memory**: accepted or edited `final_text` from feedback events is embedded (step 7 cache). For each change, the writer gets the 3 nearest past final bullets for the same requirement category as style examples. They are examples of *style*; their facts may not be reused. `verify_numbers` already enforces that.
+**Few-shot memory**: accepted or edited `final_text` from feedback events is embedded once and saved in `cv_feedback_events.embedding`. For each change, the writer gets the 3 nearest past final bullets for the same requirement category as style examples. They are examples of *style*; their facts may not be reused. `verify_numbers` already enforces that.
 
 **Learning curve eval**: replay the cases in date order. After each case, add your real final CV's bullets as if they were accepted events. Then plot similarity to your final CV against the number of cases seen, with memory on and off.
 
@@ -33,7 +33,7 @@ Use the feedback events in two ways. (1) **Rule proposals**: spot repeated patte
 
 | Where | Change |
 | --- | --- |
-| `migrations/015_rule_proposals.sql` | table |
+| `migrations/015_feedback_embedding.sql` | `cv_feedback_events.embedding` (float8[]), for few-shot search |
 | `cv_tailor/learning.py` | detectors, proposal writer, few-shot retrieval |
 | `rules.py` | a `banned_words` check |
 | `writer.py` | fill the `examples` slot |
@@ -44,7 +44,7 @@ Use the feedback events in two ways. (1) **Rule proposals**: spot repeated patte
 
 ## Tests
 
-`tests/test_learning.py`: each detector at its threshold edge; a dismissed proposal stays dismissed; approving creates an active `user_rules` row with `source='learned'`; few-shot returns only this user's events.
+`tests/test_learning.py`: each detector at its threshold edge; a dismissed proposal stays dismissed; approving makes the proposed rule active with `source='learned'`; few-shot returns only this user's events.
 
 ## Done when
 

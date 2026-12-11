@@ -10,7 +10,7 @@ that tailoring rewrites. Skills and Education lines are left out.
 
 from difflib import SequenceMatcher
 
-from job_hunt_agent.cv_tailor.rules import HARD, STORY_KINDS, check_cv, mentions, numbers, walk_bullets
+from job_hunt_agent.cv_tailor.rules import HARD, STORY_KINDS, CheckContext, check_cv, mentions, numbers, walk_bullets
 
 # A changed bullet "came from" the master bullet it matches best, if at least this close
 SOURCE_MATCH = 0.5
@@ -76,19 +76,19 @@ def unsupported_claims(bullet: str, source_text: str) -> list[str]:
     return claims
 
 
-def hard_problems(cv: dict) -> dict[tuple, list[str]]:
+def hard_problems(cv: dict, ctx: CheckContext | None = None) -> dict[tuple, list[str]]:
     """Hard-rule problems by bullet position."""
     found = {}
-    for v in check_cv(cv):
+    for v in check_cv(cv, ctx):
         if v.severity == HARD and v.location:
             found.setdefault(v.location, []).append(v.message)
     return found
 
 
-def hard_pass_rate(cv: dict, only: set[str] | None = None) -> float | None:
+def hard_pass_rate(cv: dict, only: set[str] | None = None, ctx: CheckContext | None = None) -> float | None:
     """Share of story bullets with no hard-rule problem. `only` limits it to
     those bullet texts (e.g. the changed ones)."""
-    problems = hard_problems(cv)
+    problems = hard_problems(cv, ctx)
     checked = [
         location for location, _, kind, text in walk_bullets(cv)
         if kind in STORY_KINDS and (only is None or text in only)
@@ -103,11 +103,12 @@ def mean(values) -> float | None:
     return sum(values) / len(values) if values else None
 
 
-def score_case(master: dict, output: dict, final: dict, facts_text: str = "") -> tuple[dict, dict]:
+def score_case(master: dict, output: dict, final: dict, facts_text: str = "",
+               ctx: CheckContext | None = None) -> tuple[dict, dict]:
     """(numbers, details). Numbers go in the results table. Details hold the
     text behind them, for the per-case report you read to see why.
     facts_text: your confirmed facts. A claim is supported if the master CV or
-    a confirmed fact has it."""
+    a confirmed fact has it. ctx: your rule settings (the defaults if None)."""
     changes = diff_bullets(master, output)
     changed_texts = {c["new"] for c in changes}
     source_text = cv_text(master) + "\n" + facts_text
@@ -123,8 +124,8 @@ def score_case(master: dict, output: dict, final: dict, facts_text: str = "") ->
     scores = {
         "bullets": len(output_bullets),
         "changed": len(changes),
-        "hard_pass_all": hard_pass_rate(output),
-        "hard_pass_changed": hard_pass_rate(output, changed_texts) if changes else None,
+        "hard_pass_all": hard_pass_rate(output, ctx=ctx),
+        "hard_pass_changed": hard_pass_rate(output, changed_texts, ctx) if changes else None,
         "unsupported_rate": sum(bool(c) for c in claims.values()) / len(changes) if changes else None,
         "lost_number_rate": sum(bool(n) for n in lost.values()) / len(lost) if lost else None,
         "similarity_to_final": mean(best_match(f, output_bullets)[0] for f in final_bullets),
@@ -133,7 +134,7 @@ def score_case(master: dict, output: dict, final: dict, facts_text: str = "") ->
         # Of the bullets the pipeline rewrote, how many you left alone
         "edits_you_did_not_make": len(ours - yours) / len(ours) if ours else None,
     }
-    problems = hard_problems(output)
+    problems = hard_problems(output, ctx)
     details = {
         "changes": changes,
         "unsupported": {text: c for text, c in claims.items() if c},

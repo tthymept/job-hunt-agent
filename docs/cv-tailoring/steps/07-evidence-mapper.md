@@ -37,14 +37,14 @@ class RequirementEvidence(BaseModel):
 
 **Fit score** (code): weighted coverage, with must = 2 and nice = 1, strong = 1, partial = 0.5, gap = 0. The tier is A/B/C by threshold. It's shown in the Fit check card.
 
-**Embedding cache**: `embedding_cache(text_hash, model, vector float8[])`. Fact vectors are computed when a fact is confirmed or edited, so search only embeds the query. `tailor_agent.embed_many` also moves to this cache, which fixes the "re-embeds after every restart" problem from the [overview](../overview.md) table.
+**Fact embeddings**: each fact's embedding is saved in `fact_bank.embedding` when the fact is confirmed or edited, so a search only embeds the query. (`tailor_agent.py` keeps its in-memory cache for CV bullets.)
 
 ## Changes
 
 | Where | Change |
 | --- | --- |
-| `migrations/013_embedding_cache.sql` | table |
-| `cv_tailor/embeddings.py` | persistent cache (moved out of `tailor_agent.py`; the old module keeps a thin wrapper) |
+| `migrations/013_fact_embedding.sql` | `fact_bank.embedding` (float8[]) |
+| `cv_tailor/embeddings.py` | embed facts on confirm/edit, cosine search over a user's confirmed facts |
 | `cv_tailor/evidence.py` | agent + validation + fit score |
 | `pipeline.py` | node `map_evidence` after `eligibility` |
 | `evals/` | `pipeline_v2` (with the agent) and `pipeline_v2_retrieval` (no agent). New metrics: requirement coverage and invalid fact ids caught. |

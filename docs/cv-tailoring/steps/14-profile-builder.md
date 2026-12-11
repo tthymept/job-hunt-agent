@@ -33,9 +33,9 @@ An agent that explores your GitHub repos and proposes **candidate facts with pro
 
 | Where | Change |
 | --- | --- |
-| `migrations/016_profile_questions.sql` | `profile_questions(question_id, user_id, run_id, question, options, answer, created_at, answered_at)` |
+| `migrations/016_profile_run.sql` | `users.profile_run` (JSONB): the agent's progress, its questions and your answers |
 | `cv_tailor/profile_builder.py` | agent + GitHub client |
-| `api.py` | `POST /api/facts/import-github` (`{username}`, starts a run), `GET /api/profile-runs/{id}`, `POST /api/profile-questions/{id}/answer` |
+| `api.py` | `POST /api/facts/import-github` (`{username}`, starts a run), `GET /api/facts/import-github` (progress and open questions), `POST /api/facts/import-github/answers/{question_id}` |
 | `CVPage.jsx` (Facts tab) | **Import from GitHub** → a username field → a live log ("Reading job-hunt-agent/README.md…") → question cards with option buttons → new facts appear grouped by repo with a *from GitHub* tag |
 
 ## Tests

@@ -22,7 +22,7 @@ class Requirement(BaseModel):
 
 class JDProfile(BaseModel):
     role_title: str
-    company_type: Literal["big_tech", "startup", "consulting", "bank_finance", "research_lab", "corporate", "other"]
+    company_type: Literal["tech_ai", "bi_analytics", "ai_research", "finance", "telecom_hardware", "energy_industrial", "it_consulting", "other"]
     requirements: list[Requirement]
     duration_months_min: int | None
     start_window: str | None          # raw text plus parsed ISO dates if possible
@@ -36,11 +36,11 @@ class JDProfile(BaseModel):
     evidence: dict[str, str]          # field -> quote from the JD, so you can see why
 ```
 
-`company_type` values should match the behaviour spec §5 once it's added. Adjust them then.
+`company_type` values are the keys of `COMPANY_TYPES` in `cv_tailor/default_rules.py` (from behaviour spec §5, set in step 4), plus `other`. Rules scoped `company_type:<key>` apply only to jobs of that type.
 
 **Eligibility** (`eligibility.py`, no LLM): compares `JDProfile` with `users.eligibility_profile`. Each check returns `pass`, `warn` (unknown or ambiguous) or `block`, with a reason that quotes the JD evidence. The overall result is `eligible` / `check` / `blocked`, plus advice text from templates (e.g. a duration shortfall gives "Ask if a 3-month placement is possible; mention your availability in the cover letter").
 
-**Caching**: `job_profiles(desc_hash PK, job_id, profile JSONB, model, created_at)`. The hash is taken over the *merged* description (job plus your edits from `overrides`), so editing the JD re-parses it.
+**Caching**: the profile is saved in `user_job_tracking.jd_profile` as `{desc_hash, model, profile}`. The hash is taken over the *merged* description (job plus your edits from `overrides`), so editing the JD re-parses it.
 
 The fit score and tier are computed in step 7, once evidence exists.
 
@@ -48,7 +48,7 @@ The fit score and tier are computed in step 7, once evidence exists.
 
 | Where | Change |
 | --- | --- |
-| `migrations/011_job_profiles_eligibility.sql` | `job_profiles` + `users.eligibility_profile JSONB` |
+| `migrations/011_jd_profile_eligibility.sql` | `user_job_tracking.jd_profile` + `users.eligibility_profile` (two JSONB columns) |
 | `cv_tailor/jd_parser.py`, `cv_tailor/eligibility.py` | new |
 | `api.py` | `GET /api/tracker/{id}/fit` (parses if needed, returns the profile and eligibility; guests get eligibility only), `GET/PUT /api/me/eligibility` |
 | `CVPage.jsx` | **About me** sub-tab: year of study, graduation month, available from/to, locations, work authorisation |

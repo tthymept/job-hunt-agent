@@ -16,7 +16,7 @@ Rebuild the same pipeline as a LangGraph `StateGraph`, with identical nodes and 
 - Nodes stay the same functions. A small adapter turns `(state, ctx) -> state` into LangGraph's `state -> partial update`.
 - **Edges**: `parse_jd → eligibility →(blocked & !tailor_anyway)→ END`, otherwise `→ map_evidence → plan → write → verify_plan`. `verify_plan` loops back to `plan` once if the line budget fails (this replaces the hand-written re-ask in step 8).
 - **Interrupt**: `interrupt_before=["human_review"]`. Review decisions resume the graph, which then runs `apply_review` and saves the feedback.
-- **Checkpointer**: Postgres checkpointer on the Supabase `DATABASE_URL`, so a paused run survives a Render restart. That fixes the "interrupted" problem from step 6 for runs waiting on review.
+- **Checkpointer**: LangGraph's own Postgres checkpointer creates 3 tables of its own. To keep to the 2-table design, write a small checkpointer that saves the graph state in `user_job_tracking.tailor_run`, so a paused run still survives a Render restart. (Comparing that with the built-in one is part of what this step teaches.)
 - **Tracing**: map LangGraph's streamed updates into the existing `trace` JSON so the UI doesn't change.
 - Write the graph out as Mermaid into `docs/cv-tailoring/graph.md`.
 
@@ -24,7 +24,7 @@ Rebuild the same pipeline as a LangGraph `StateGraph`, with identical nodes and 
 
 | Where | Change |
 | --- | --- |
-| `pyproject.toml` | `langgraph` and its Postgres checkpointer package |
+| `pyproject.toml` | `langgraph` |
 | `cv_tailor/graph.py` | the graph |
 | `pipeline.py` | `PIPELINE_ENGINE = "plain" | "langgraph"` switch in config |
 | `api.py` | review decisions resume the graph (when the engine is langgraph) |

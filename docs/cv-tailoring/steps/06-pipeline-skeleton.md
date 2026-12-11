@@ -49,9 +49,9 @@ def run_pipeline(state, nodes, ctx):
 
 | Where | Change |
 | --- | --- |
-| `migrations/012_tailoring_runs.sql` | `tailoring_runs(run_id uuid PK, user_id FK, tracking_id FK, status 'queued'|'running'|'done'|'stopped'|'failed', current_node, state JSONB, trace JSONB, llm_calls, tokens_in, tokens_out, started_at, finished_at)` |
+| `migrations/012_tailor_run.sql` | `user_job_tracking.tailor_run` (JSONB): the latest run for the job: `{run_id, status 'queued'|'running'|'done'|'stopped'|'failed', current_node, state, trace, llm_calls, tokens_in, tokens_out, started_at, finished_at}`. A new run replaces the last one; your review decisions are kept separately from step 9, so nothing learned is lost. |
 | `cv_tailor/state.py`, `cv_tailor/pipeline.py`, `cv_tailor/llm.py` | as above |
-| `api.py` | `POST /api/tracker/{id}/tailor-runs` (body `{tailorAnyway}`; starts with `BackgroundTasks`; returns `{runId}`), `GET /api/tailor-runs/{run_id}` (status, current node, result; trace only for the owner), `GET /api/tracker/{id}/tailor-runs` (recent runs) |
+| `api.py` | `POST /api/tracker/{id}/tailor-run` (body `{tailorAnyway}`; starts with `BackgroundTasks`), `GET /api/tracker/{id}/tailor-run` (status, current node, result; trace only for the owner) |
 | `evals/pipelines.py` | `pipeline_v1` calls `run_pipeline` directly (no API, no DB) |
 | `Drawer.jsx` | a **Classic / New (beta)** switch on the CV tab. New shows a **Tailor my CV** button and a stepper with one row per node (pending / spinner / ✓ / ✗ with the time taken), polling every 2 s. The result reuses the current bullet view plus rule badges for now. |
 | `Drawer.jsx` | **How this was made** collapsible: the node table from the trace |

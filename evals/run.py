@@ -29,6 +29,7 @@ from evals.cases import Case, load_cases
 from evals.llm_cache import CachedClient
 from evals.metrics import mean, score_case
 from evals.pipelines import PIPELINES, REFERENCE_PIPELINES
+from job_hunt_agent.cv_tailor.rules import CheckContext, context_from_rules
 
 RESULTS_DIR = Path(__file__).parent / "results"
 
@@ -39,15 +40,18 @@ RATE_KEYS = [
 ]
 
 
+def database():
+    from supabase import create_client
+    return create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_SERVICE_KEY"])
+
+
 def load_facts_text(user_id: int) -> str:
     """Your confirmed facts from the fact bank (read only), as one text, so a
     claim backed by a fact isn't counted as unsupported. Empty if the database
     can't be reached."""
     try:
-        from supabase import create_client
-        db = create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_SERVICE_KEY"])
         rows = (
-            db.table("fact_bank").select("text, tools, metrics")
+            database().table("fact_bank").select("text, tools, metrics")
             .eq("user_id", user_id).eq("confirmed", True).execute().data
         )
     except Exception as e:
@@ -57,7 +61,25 @@ def load_facts_text(user_id: int) -> str:
     return "\n".join(" ".join([r["text"], *(r.get("tools") or []), *(r.get("metrics") or [])]) for r in rows)
 
 
-def run_case(pipeline: str, case: Case, client: CachedClient, facts_text: str = "") -> tuple[dict, dict]:
+def load_rule_context(user_id: int) -> CheckContext:
+    """Your rule settings (read only), so hard-rule pass rates use the rules
+    you have on. The defaults if you have none saved yet or the database can't
+    be reached."""
+    try:
+        users = database().table("users").select("rules").eq("user_id", user_id).execute().data
+    except Exception as e:
+        print(f"Could not load your rules ({e}); using the default rules.")
+        return CheckContext()
+    rules = (users[0].get("rules") if users else None) or []
+    if not rules:
+        print("No saved rules yet; using the default rules.")
+        return CheckContext()
+    print(f"Checking hard rules with your {sum(r['active'] for r in rules)} active rules.")
+    return context_from_rules(rules)
+
+
+def run_case(pipeline: str, case: Case, client: CachedClient, facts_text: str = "",
+             ctx: CheckContext | None = None) -> tuple[dict, dict]:
     """(scores, details) for one pipeline on one case. A pipeline that fails
     gets an "error" instead of scores, which counts against it."""
     client.reset_usage()
@@ -69,7 +91,7 @@ def run_case(pipeline: str, case: Case, client: CachedClient, facts_text: str = 
     seconds = time.monotonic() - started
     usage = client.usage
 
-    scores, details = score_case(case.master_cv, output, case.final_cv, facts_text)
+    scores, details = score_case(case.master_cv, output, case.final_cv, facts_text, ctx)
     scores |= {
         **notes,
         "api_calls": usage.api_calls,
@@ -181,8 +203,9 @@ def main() -> None:
     mode.add_argument("--replay", action="store_true", help="answer only from the cache: zero API calls")
     mode.add_argument("--refresh", action="store_true", help="ignore the cache and call Gemini again")
     parser.add_argument("--min-interval", type=float, default=4.0, help="seconds between real API calls (default 4)")
-    parser.add_argument("--user-id", type=int, default=1, help="whose confirmed facts count as support (default 1)")
+    parser.add_argument("--user-id", type=int, default=1, help="whose facts and rules to use (default 1)")
     parser.add_argument("--no-facts", action="store_true", help="check claims against the master CV only")
+    parser.add_argument("--default-rules", action="store_true", help="score with the default rules, not yours")
     args = parser.parse_args()
 
     load_dotenv()
@@ -198,13 +221,14 @@ def main() -> None:
     client = CachedClient(real, mode=cache_mode, min_interval=args.min_interval)
 
     facts_text = "" if args.no_facts else load_facts_text(args.user_id)
+    ctx = CheckContext() if args.default_rules else load_rule_context(args.user_id)
     pipelines = args.pipeline or list(PIPELINES)
     save = not args.case
     for pipeline in pipelines:
         print(f"\n== {pipeline} ({len(cases)} cases)")
         per_case = {}
         for case in cases:
-            scores, details = run_case(pipeline, case, client, facts_text)
+            scores, details = run_case(pipeline, case, client, facts_text, ctx)
             per_case[case.name] = scores
             status = scores.get("error") or (
                 f"{scores['changed']} changed, {scores['api_calls']} API calls, {scores['cached_calls']} cached"

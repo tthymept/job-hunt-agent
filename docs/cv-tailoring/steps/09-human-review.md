@@ -20,14 +20,14 @@ Make the change list interactive: **Accept / Edit / Reject** each change, with a
 - **Reject** asks for an optional reason chip: *too long · not my wording · not true · not relevant · other*.
 - **Confirm-first changes**: the card has an **Add as fact** button that opens the fact form pre-filled. Once the fact is confirmed, the change can be accepted.
 - **Final CV**: the master CV with accepted and edited changes applied, shown as sections → bullets, with **Copy all** and **Copy changed bullets only**.
-- `cv_feedback_events(event_id, user_id, run_id, tracking_id, change_id, change_type, generated_text, final_text, action 'accept'|'edit'|'reject', reason_tag, created_at)`. Changing a decision updates its row; nothing is duplicated.
+- `cv_feedback_events(event_id, user_id, tracking_id, run_id, change_id, change_type, generated_text, final_text, action 'accept'|'edit'|'reject', reason_tag, created_at)`: one of the 2 new tables, because it keeps growing and must outlive the run it came from. Changing a decision updates its row; nothing is duplicated.
 
 ## Changes
 
 | Where | Change |
 | --- | --- |
 | `migrations/014_cv_feedback_events.sql` | table + RLS |
-| `api.py` | `PUT /api/tailor-runs/{run_id}/changes/{change_id}` (`{action, finalText, reasonTag}`), `GET /api/tailor-runs/{run_id}/final-cv` |
+| `api.py` | `PUT /api/tracker/{id}/tailor-run/changes/{change_id}` (`{action, finalText, reasonTag}`), `GET /api/tracker/{id}/tailor-run/final-cv` |
 | `cv_tailor/review.py` | apply decisions to the CV and save events |
 | `Drawer.jsx` | buttons on the change cards, edit mode with live checks, reason chips, an "x of y reviewed" counter, and a **Final CV** section |
 | `evals/` | acceptance rate, reported from real usage (not from cases) in `evals/usage_report.py` |

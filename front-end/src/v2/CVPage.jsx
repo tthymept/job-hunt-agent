@@ -4,6 +4,7 @@ import { API, apiFetch, readJson, accessKeyHeaders, blockedForGuest, openFileLin
 import PdfViewer from '../components/PdfViewer'
 import Facts from './Facts'
 import Icon from './Icon'
+import Rules from './Rules'
 
 function formatDate(iso) {
   if (!iso) return ''
@@ -46,11 +47,16 @@ export default function CVPage() {
   const [cv, setCv] = useState(null)
   const [uploading, setUploading] = useState(false)
   const [message, setMessage] = useState(null)
-  const [view, setView] = useState('cv') // 'cv' or 'facts'
+  const [view, setView] = useState('cv') // 'cv', 'facts' or 'rules'
   // The fact bank: null while loading
   const [facts, setFacts] = useState(null)
   const [factsLocked, setFactsLocked] = useState(false)
   const [factsError, setFactsError] = useState(null)
+  // The CV rules: null while loading
+  const [rules, setRules] = useState(null)
+  const [companyTypes, setCompanyTypes] = useState({})
+  const [rulesLocked, setRulesLocked] = useState(false)
+  const [rulesError, setRulesError] = useState(null)
   // Set after an upload, to point at the Facts tab as the next step
   const [justUploaded, setJustUploaded] = useState(false)
 
@@ -68,6 +74,14 @@ export default function CVPage() {
         setFactsLocked(!!data.locked)
       })
       .catch(() => setFactsError('Could not load your facts. If this is a new setup, run migrations/009_fact_bank.sql in Supabase.'))
+    apiFetch(`/api/rules`)
+      .then(readJson)
+      .then(data => {
+        setRules(data.rules)
+        setCompanyTypes(data.companyTypes)
+        setRulesLocked(!!data.locked)
+      })
+      .catch(() => setRulesError('Could not load your rules. If this is a new setup, run migrations/010_user_rules.sql in Supabase.'))
   }, [])
 
   async function uploadFile(file) {
@@ -144,10 +158,17 @@ export default function CVPage() {
         <button role="tab" aria-selected={view === 'facts'} className={`drawer-tab${view === 'facts' ? ' active' : ''}`} onClick={() => setView('facts')}>
           Facts{toConfirm > 0 && <span className="tab-count" title="Facts to confirm">{toConfirm}</span>}
         </button>
+        <button role="tab" aria-selected={view === 'rules'} className={`drawer-tab${view === 'rules' ? ' active' : ''}`} onClick={() => setView('rules')}>
+          Rules
+        </button>
       </div>
 
       {view === 'facts' && (
         <Facts facts={facts} setFacts={setFacts} locked={factsLocked} loadError={factsError} hasCv={!!hasCv} />
+      )}
+
+      {view === 'rules' && (
+        <Rules rules={rules} setRules={setRules} companyTypes={companyTypes} locked={rulesLocked} loadError={rulesError} />
       )}
 
       {view === 'cv' && <>
