@@ -102,6 +102,26 @@ function DetailsTab({ job, tabs, readOnly, onMoveJob }) {
   )
 }
 
+// The CV rules a rewrite breaks (checked on the server): red for hard rules,
+// amber for style. Hard rules come first.
+function RuleIssues({ issues }) {
+  if (!issues?.length) return null
+  const sorted = [...issues].sort((a, b) => (a.severity === 'hard' ? 0 : 1) - (b.severity === 'hard' ? 0 : 1))
+  return (
+    <div className="rule-issues">
+      {sorted.map((issue, i) => (
+        <span
+          key={i}
+          className={`rule-badge ${issue.severity}`}
+          title={issue.severity === 'hard' ? 'Breaks one of your CV rules' : 'Style suggestion'}
+        >
+          {issue.message}
+        </span>
+      ))}
+    </div>
+  )
+}
+
 // Suggested bullets: each rewrite under the CV line it came from, with copy buttons
 function TailoredTab({ job, generating, onGenerate }) {
   if (job.locked) {
@@ -148,6 +168,7 @@ function TailoredTab({ job, generating, onGenerate }) {
                         <span className="bullet-text">{line.text}</span>
                         <CopyButton text={line.text} />
                       </div>
+                      <RuleIssues issues={line.issues} />
                     </div>
                   ))}
                 </div>

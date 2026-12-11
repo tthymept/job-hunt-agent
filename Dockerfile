@@ -18,8 +18,7 @@ ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
 COPY pyproject.toml uv.lock .python-version README.md ./
 RUN uv sync --frozen --no-dev --no-install-project
 
-# Then the code: the root-level agents, the API package, and the built frontend
-COPY *.py ./
+# Then the code: the job_hunt_agent package (API and agents), and the built frontend
 COPY src/ ./src/
 RUN uv sync --frozen --no-dev
 COPY --from=frontend /app/front-end/dist ./front-end/dist

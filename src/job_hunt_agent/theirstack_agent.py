@@ -25,7 +25,7 @@ from urllib.parse import urlparse
 import requests
 from dotenv import load_dotenv
 
-load_dotenv(dotenv_path=Path(__file__).parent / ".env")
+load_dotenv(dotenv_path=Path(__file__).resolve().parents[2] / ".env")
 
 THEIRSTACK_URL = "https://api.theirstack.com/v1/jobs/search"
 THEIRSTACK_BUDGET = 180  # credits per 30 days; the free plan has 200
@@ -216,8 +216,8 @@ def fetch_theirstack(pairs: list[tuple], conn, run_type: str = "theirstack", sin
 
 def fetch_place(roles: list[str], country: str, city: str | None, conn, run_type: str, since: datetime | None) -> int:
     import time
-    from jobs_manager import log_fetch
-    from search_agent import store_jobs, wants_internships
+    from job_hunt_agent.jobs_manager import log_fetch
+    from job_hunt_agent.search_agent import store_jobs, wants_internships
 
     label = ", ".join(roles)[:250]
     budget_left = THEIRSTACK_BUDGET - credits_used(conn)

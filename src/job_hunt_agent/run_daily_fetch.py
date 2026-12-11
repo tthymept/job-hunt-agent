@@ -11,9 +11,9 @@ import sys
 import psycopg2
 from pathlib import Path
 from dotenv import load_dotenv
-from jobs_manager import run_daily_fetch
+from job_hunt_agent.jobs_manager import run_daily_fetch
 
-load_dotenv(dotenv_path=Path(__file__).parent / ".env")
+load_dotenv(dotenv_path=Path(__file__).resolve().parents[2] / ".env")
 
 DATABASE_URL = os.environ["DATABASE_URL"]
 

@@ -1,5 +1,5 @@
 """
-cv_extract_agent.py
+extract_agent.py
 --------------------
 Full flow, now split into explicit steps:
 
@@ -17,8 +17,8 @@ Setup:
     SUPABASE_SERVICE_KEY=eyJ...   # service_role key, backend only, never expose
 
 Run:
-    uv run cv_extract_agent.py
-    -> writes cv_structured.json
+    uv run python -m job_hunt_agent.extract_agent
+    -> writes examples/cv_structured.json
 """
 
 import os
@@ -41,8 +41,8 @@ supabase = create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_SERVIC
 
 GEN_MODEL = "gemini-3.5-flash-lite"
 BUCKET = "resumes"
-LOCAL_CV_PATH = "cv.pdf"        # only used for the one-time upload step
-OUTPUT_PATH = "cv_structured.json"
+LOCAL_CV_PATH = "examples/cv.pdf"        # only used for the one-time upload step
+OUTPUT_PATH = "examples/cv_structured.json"
 
 EXTRACTION_PROMPT = """
 You are extracting a CV/resume into structured JSON. Preserve the document's

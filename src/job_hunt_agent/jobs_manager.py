@@ -10,8 +10,8 @@ import time
 from datetime import datetime, timedelta, timezone
 import psycopg2
 from dateutil import parser as date_parser
-from search_agent import search_jobs, store_jobs, enrich_pending_jobs
-from theirstack_agent import fetch_theirstack, last_run_started, uses_theirstack
+from job_hunt_agent.search_agent import search_jobs, store_jobs, enrich_pending_jobs
+from job_hunt_agent.theirstack_agent import fetch_theirstack, last_run_started, uses_theirstack
 
 # The scheduled fetch reads every page JSearch has for the window (10 jobs a
 # page), stopping early once a page comes back empty. One page used to be the

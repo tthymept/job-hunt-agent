@@ -1,11 +1,7 @@
 # Secrets and personal files never go into the image
 .env
 .env.*
-cv.pdf
-cv.txt
-cv_structured.json
-job_description.txt
-tailored_output.json
+examples
 
 # Rebuilt inside the image
 .venv
@@ -16,5 +12,8 @@ __pycache__
 
 .git
 .github
+.claude
+docs
+evals
 tests
 migrations

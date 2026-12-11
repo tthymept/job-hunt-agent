@@ -1,7 +1,7 @@
 [project]
 name = "job-hunt-agent"
 version = "0.1.0"
-description = "Add your description here"
+description = "Agent-based internship hunting assistant: job search, application tracking and CV tailoring"
 readme = "README.md"
 authors = [
     { name = "Thyme Pataradilok", email = "thyme.pataradilok@gmail.com" }

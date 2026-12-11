@@ -1,6 +1,6 @@
 import numpy as np
 
-import tailor_agent
+from job_hunt_agent import tailor_agent
 
 
 class FakeEmbeddings:

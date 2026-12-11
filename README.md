@@ -36,7 +36,7 @@ Click **View as guest** to look around without the access key. Guest mode is rea
 
 ```mermaid
 flowchart LR
-    GA["GitHub Actions<br/>(every 2 days)"] --> FETCH[run_daily_fetch.py]
+    GA["GitHub Actions<br/>(every 2 days)"] --> FETCH[run_daily_fetch]
     FETCH --> SA[Search agent] --> JS[JSearch API]
     SA --> GM[Gemini]
 
@@ -55,7 +55,7 @@ flowchart LR
 
 | Agent | File | What it does |
 | --- | --- | --- |
-| Search | `search_agent.py` | Queries JSearch, de-duplicates by apply link, enriches postings with Gemini in batches of 10 with retries |
+| Search | `search_agent.py`, `theirstack_agent.py` | Queries JSearch (and TheirStack for Thailand), de-duplicates by apply link, enriches postings with Gemini in batches of 10 with retries |
 | Jobs manager | `jobs_manager.py` | Manages search interests, runs the daily fetch, cleans up expired jobs, logs every run |
 | CV extract | `extract_agent.py` | Turns the uploaded PDF into structured JSON (sections → entries → bullets), copying text verbatim |
 | Tailor | `tailor_agent.py` | Scores each CV bullet against the job with embeddings and cosine similarity, then rewrites the relevant ones per entry |
@@ -64,18 +64,25 @@ flowchart LR
 
 ```
 job-hunt-agent/
-├── src/job_hunt_agent/api.py   # FastAPI app (all endpoints)
+├── src/job_hunt_agent/         # the Python package
+│   ├── api.py                  #   FastAPI app (all endpoints)
+│   ├── search_agent.py         #   JSearch job search + LLM enrichment
+│   ├── theirstack_agent.py     #   TheirStack search for Thailand
+│   ├── jobs_manager.py         #   interests, daily fetch, cleanup
+│   ├── extract_agent.py        #   CV PDF → structured JSON
+│   ├── tailor_agent.py         #   CV tailoring
+│   └── run_daily_fetch.py      #   entry point for the scheduled fetch
 ├── front-end/src/v2/           # React + Vite app (pages and styles)
-├── search_agent.py             # job search + LLM enrichment
-├── jobs_manager.py             # interests, daily fetch, cleanup
-├── extract_agent.py            # CV PDF → structured JSON
-├── tailor_agent.py             # CV tailoring
-├── run_daily_fetch.py          # entry point for the scheduled fetch
 ├── tests/                      # pytest unit tests
+├── evals/                      # eval harness: scores CV tailoring against your real CVs
 ├── migrations/                 # SQL for Supabase, run in order
+├── docs/                       # design notes and plans (e.g. docs/cv-tailoring/)
+├── examples/                   # sample CV and job description for running agents locally
 ├── Dockerfile                  # production image (frontend build + API)
 └── render.yaml                 # Render deployment config
 ```
+
+To run an agent on its own with the sample files, from the repo root: `uv run python -m job_hunt_agent.tailor_agent`.
 
 ## Getting started
 
@@ -142,7 +149,7 @@ Every push to `main` redeploys. On the free plan the service sleeps after 15 min
 
 **Guest mode:** without the key, a visitor can choose **View as guest**. Those requests send `X-Guest` instead: reads are allowed, and anything that changes data gets a 403. The server limits what guests see: only the first 4 tracked jobs, no CV, no uploaded files, no tailored bullets and no email.
 
-**Scheduled fetch:** `.github/workflows/daily_fetch.yml` runs `run_daily_fetch.py` every two days. It needs the repository secrets `DATABASE_URL`, `RAPIDAPI_KEY`, `GEMINI_API_KEY` and `THEIRSTACK_API_KEY`.
+**Scheduled fetch:** `.github/workflows/daily_fetch.yml` runs `python -m job_hunt_agent.run_daily_fetch` every two days. It needs the repository secrets `DATABASE_URL`, `RAPIDAPI_KEY`, `GEMINI_API_KEY` and `THEIRSTACK_API_KEY`.
 
 ## Testing
 
@@ -151,6 +158,13 @@ uv run pytest -q
 ```
 
 Tests use dummy keys and never call external services. They also run on every push via GitHub Actions.
+
+**Evals:** `evals/` scores CV tailoring pipelines against real applications (a JD, the CV you started from, and the CV you sent). The cases are private and gitignored; see `evals/cases.py` for the layout. Gemini answers are cached, so re-scoring costs nothing.
+
+```bash
+uv run python -m evals.prepare   # read each case's PDFs into JSON, once
+uv run python -m evals.run       # run every pipeline, write evals/results/summary.md
+```
 
 ## API overview
 

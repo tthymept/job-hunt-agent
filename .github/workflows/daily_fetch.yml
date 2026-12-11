@@ -23,4 +23,4 @@ jobs:
           RAPIDAPI_KEY: ${{ secrets.RAPIDAPI_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           THEIRSTACK_API_KEY: ${{ secrets.THEIRSTACK_API_KEY }}
-        run: uv run python run_daily_fetch.py
+        run: uv run python -m job_hunt_agent.run_daily_fetch

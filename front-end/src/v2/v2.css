@@ -419,6 +419,10 @@ th.c-move .th-sort:hover{background:var(--hover);}
 .bullet-now{display:flex;align-items:flex-start;gap:6px;padding:8px 6px 8px 12px;}
 .bullet-text{flex:1;padding-top:2px;white-space:pre-line;}
 .bullet-now .iconbtn{flex-shrink:0;}
+.rule-issues{display:flex;flex-wrap:wrap;gap:4px;padding:0 12px 8px;}
+.rule-badge{border:1px solid var(--border);border-radius:5px;padding:1px 7px;font-size:11.5px;line-height:1.5;}
+.rule-badge.hard{color:var(--danger);}
+.rule-badge.soft{color:var(--warn);}
 .drawer-foot{padding:14px 22px calc(14px + var(--safe-bottom));border-top:1px solid var(--border);display:flex;gap:8px;justify-content:flex-end;}
 
 /* ---------- Explore ---------- */

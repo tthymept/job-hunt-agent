@@ -2,8 +2,9 @@ import os
 import sys
 from pathlib import Path
 
-# The agents live in the repo root and read API keys when imported. Dummy values
-# let the tests import them without a .env (e.g. in CI); no test calls a real service.
+# The agents live in the job_hunt_agent package (src/) and the eval harness in
+# evals/ (repo root). The agents read API keys when imported: dummy values let
+# the tests import them without a .env (e.g. in CI); no test calls a real service.
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "src"))

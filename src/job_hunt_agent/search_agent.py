@@ -21,7 +21,7 @@ from dotenv import load_dotenv
 from google import genai
 from google.genai import types
 
-load_dotenv(dotenv_path=Path(__file__).parent / ".env")
+load_dotenv(dotenv_path=Path(__file__).resolve().parents[2] / ".env")
 
 RAPIDAPI_KEY = os.environ["RAPIDAPI_KEY"]
 GEMINI_API_KEY = os.environ["GEMINI_API_KEY"]

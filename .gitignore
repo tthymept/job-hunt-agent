@@ -5,16 +5,38 @@ build/
 dist/
 wheels/
 *.egg-info
+.pytest_cache/
 
 # Virtual environments
 .venv
+
+# Secrets
 .env
-cv.pdf
-cv.txt
-cv_structured.json
+.env.*
 
 # React/Vite frontend
 front-end/node_modules/
 front-end/dist/
 front-end/.vite/
+
+# Personal files for running the agents locally (examples/cv.txt and
+# examples/job_description.txt are made-up samples and stay tracked)
+examples/cv.pdf
+examples/cv_structured.json
+examples/tailored_output.json
+
+# Eval data: your real CVs, cached Gemini answers, and per-case results (case
+# names are companies). Only the averaged summary is tracked.
+evals/cases/
+evals/.cache/
+evals/results/*
+!evals/results/summary.md
+
+# Private planning notes (personal details)
+docs/cv-tailoring/design-brief.md
+docs/cv-tailoring/cv-revision-behavior.md
+
+# Logs and OS/editor files
 *.log
+.DS_Store
+Thumbs.db

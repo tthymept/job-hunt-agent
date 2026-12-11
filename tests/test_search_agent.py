@@ -1,4 +1,4 @@
-from search_agent import batches, dedupe_key, is_internship, is_junk_publisher, select_jobs, source_rank, wants_internships
+from job_hunt_agent.search_agent import batches, dedupe_key, is_internship, is_junk_publisher, select_jobs, source_rank, wants_internships
 
 
 def job(title, company="Micron Technology", publisher="LinkedIn Singapore", link=None):
@@ -78,7 +78,7 @@ def test_batches_fill_up_to_the_job_and_text_limits():
 
 
 def test_batch_results_map_short_refs_back_to_job_ids(monkeypatch):
-    import search_agent
+    from job_hunt_agent import search_agent
 
     long_id = "V0NRT3FtNDQt" * 30  # JSearch ids are this long
     reply = '[{"ref": "1", "duration": "6 months", "min_duration_months": 6, "skills": ["SQL"], "application_deadline": null},' \

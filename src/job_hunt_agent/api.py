@@ -23,11 +23,12 @@ from google import genai
 from google.genai import types
 from pydantic import BaseModel
 from supabase import create_client, Client
-from extract_agent import extract_cv_structure
-from tailor_agent import tailor_cv
+from job_hunt_agent.extract_agent import extract_cv_structure
+from job_hunt_agent.tailor_agent import apply_rewrites, tailor_cv
+from job_hunt_agent.cv_tailor.rules import Violation, check_bullet, check_cv, section_kind
 import psycopg2
 import pycountry
-from jobs_manager import add_interest, backfill_new_pair
+from job_hunt_agent.jobs_manager import add_interest, backfill_new_pair
 
 load_dotenv()
 
@@ -1311,14 +1312,35 @@ RESUME_BUCKET = "resumes"
 MAX_CV_BYTES = 10 * 1024 * 1024
 
 
+def issue_payload(v: Violation) -> dict:
+    return {"ruleId": v.rule_id, "severity": v.severity, "message": v.message}
+
+
+def rewrite_issues(tailored: dict) -> dict[tuple[int, int, int], list[dict]]:
+    """Checks the CV as it would read with every paired rewrite in place, and
+    returns the rule problems on each rewritten bullet, keyed by its position.
+    Rules that compare bullets count too, e.g. a rewrite opening with a verb
+    that another bullet already opens with."""
+    cv, rewritten = apply_rewrites(tailored)
+    issues = {}
+    for v in check_cv(cv):
+        if v.location in rewritten:
+            issues.setdefault(v.location, []).append(issue_payload(v))
+    return issues
+
+
 def tailored_groups(tailored: dict) -> list[dict]:
     """Turns the tailor agent's sections -> entries output into
-    [{label, lines: [{text, original}]}] groups for the drawer: one group per CV
-    entry that was tailored. `original` is the CV line a rewrite came from, or
-    None for results saved before rewrites were paired with their lines."""
+    [{label, lines: [{text, original, issues}]}] groups for the drawer: one group
+    per CV entry that was tailored. `original` is the CV line a rewrite came
+    from, or None for results saved before rewrites were paired with their
+    lines. `issues` are the rule problems found in the rewrite (cv_tailor/rules.py)."""
+    issues_at = rewrite_issues(tailored)
     groups = []
-    for section in tailored.get("sections", []):
-        for entry in section.get("entries", []):
+    for si, section in enumerate(tailored.get("sections", [])):
+        kind = section_kind(section.get("title"))
+        for ei, entry in enumerate(section.get("entries", [])):
+            bullets = entry.get("bullets") or []
             pairs = entry.get("tailored_pairs")
             if pairs:
                 lines = [
@@ -1332,6 +1354,12 @@ def tailored_groups(tailored: dict) -> list[dict]:
                 lines = [{"text": line, "original": None} for line in lines if line]
             if not lines:
                 continue
+            for line in lines:
+                if line["original"] in bullets:
+                    line["issues"] = issues_at.get((si, ei, bullets.index(line["original"])), [])
+                else:
+                    # No place in the CV to put it: check the line on its own
+                    line["issues"] = [issue_payload(v) for v in check_bullet(line["text"], kind)]
             heading = (entry.get("heading") or "").strip()
             sub = entry.get("subheading")
             label = f"{heading} — {sub}" if sub else heading

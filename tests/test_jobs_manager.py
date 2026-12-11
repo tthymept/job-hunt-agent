@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from jobs_manager import is_deadline_stale
+from job_hunt_agent.jobs_manager import is_deadline_stale
 
 CUTOFF = datetime(2026, 10, 12, tzinfo=timezone.utc)
 
@@ -29,7 +29,7 @@ def test_timezone_aware_deadline():
 
 def test_daily_window_is_a_week_between_regular_runs():
     from datetime import timedelta
-    from jobs_manager import daily_window
+    from job_hunt_agent.jobs_manager import daily_window
     now = datetime(2026, 11, 19, 12, tzinfo=timezone.utc)
     assert daily_window(now - timedelta(days=2), now) == "week"
     # A missed run (or a first fetch) looks back a month so nothing in between is lost

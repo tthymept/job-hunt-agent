@@ -1,5 +1,5 @@
-import theirstack_agent
-from theirstack_agent import source_name, title_patterns, to_job_row, uses_theirstack
+from job_hunt_agent import theirstack_agent
+from job_hunt_agent.theirstack_agent import source_name, title_patterns, to_job_row, uses_theirstack
 
 
 def test_thailand_goes_to_theirstack_and_singapore_does_not():

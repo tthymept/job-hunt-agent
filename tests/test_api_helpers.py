@@ -41,7 +41,7 @@ def test_tailored_groups_strip_bullet_markers_and_skip_untouched_entries():
         "sections": [{
             "title": "EXPERIENCE",
             "entries": [
-                {"heading": "Agoda", "subheading": "Data Intern", "tailored_bullets": "- Built pipelines\n• Shipped dashboards\n"},
+                {"heading": "Agoda", "subheading": "Data Intern", "tailored_bullets": "- Built 3 pipelines\n• Shipped 2 dashboards\n"},
                 {"heading": "Cafe job", "tailored_bullets": None},
             ],
         }]
@@ -49,8 +49,8 @@ def test_tailored_groups_strip_bullet_markers_and_skip_untouched_entries():
     # Saved before rewrites were paired: the lines come without an original
     assert tailored_groups(tailored) == [
         {"label": "Agoda — Data Intern", "lines": [
-            {"text": "Built pipelines", "original": None},
-            {"text": "Shipped dashboards", "original": None},
+            {"text": "Built 3 pipelines", "original": None, "issues": []},
+            {"text": "Shipped 2 dashboards", "original": None, "issues": []},
         ]}
     ]
 
@@ -61,14 +61,34 @@ def test_tailored_groups_keep_each_rewrite_with_its_original():
             "title": "EXPERIENCE",
             "entries": [{
                 "heading": "Agoda",
-                "tailored_bullets": "Built data pipelines in Python",
-                "tailored_pairs": [{"original": "Built pipelines", "rewritten": "Built data pipelines in Python"}],
+                "tailored_bullets": "Built 3 data pipelines in Python",
+                "tailored_pairs": [{"original": "Built 3 pipelines", "rewritten": "Built 3 data pipelines in Python"}],
             }],
         }]
     }
     assert tailored_groups(tailored) == [
-        {"label": "Agoda", "lines": [{"text": "Built data pipelines in Python", "original": "Built pipelines"}]}
+        {"label": "Agoda", "lines": [
+            {"text": "Built 3 data pipelines in Python", "original": "Built 3 pipelines", "issues": []},
+        ]}
     ]
+
+
+def test_tailored_groups_check_each_rewrite_against_the_rest_of_the_cv():
+    tailored = {
+        "sections": [{
+            "title": "EXPERIENCE",
+            "entries": [{
+                "heading": "Agoda",
+                "bullets": ["Built 3 pipelines", "Built 2 dashboards"],
+                "tailored_pairs": [{"original": "Built 3 pipelines", "rewritten": "Built 3 pipelines – in Python"}],
+            }],
+        }]
+    }
+    [group] = tailored_groups(tailored)
+    issues = group["lines"][0]["issues"]
+    # The dash is in the rewrite itself; the repeated verb only shows up against the other bullet
+    assert {i["ruleId"] for i in issues} == {"no_dashes", "repeated_verb"}
+    assert all(i["severity"] in ("hard", "soft") and i["message"] for i in issues)
 
 
 def test_location_filter_matches_city_and_country_code():

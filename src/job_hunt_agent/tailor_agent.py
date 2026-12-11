@@ -2,7 +2,7 @@
 tailor_agent.py
 ----------------
 Works on the GENERIC cv_structured.json shape
-(sections -> entries -> bullets) produced by cv_extract_agent.py.
+(sections -> entries -> bullets) produced by extract_agent.py.
 
 Two ways to run:
   1. Standalone/local test: reads cv_structured.json + job_description.txt from disk.
@@ -12,10 +12,10 @@ Two ways to run:
      `user_job_tracking.tailored_cv` for that (user_id, job_id) row.
 
 Run standalone:
-    uv run tailor_agent.py
+    uv run python -m job_hunt_agent.tailor_agent
 
 Run the DB-backed update for one tracked job:
-    uv run tailor_agent.py --user-id 1 --job-id <job_id>
+    uv run python -m job_hunt_agent.tailor_agent --user-id 1 --job-id <job_id>
 """
 
 import os
@@ -38,8 +38,8 @@ DATABASE_URL = os.environ["DATABASE_URL"]  # Neon Postgres connection string
 EMBED_MODEL = "gemini-embedding-001"
 GEN_MODEL = "gemini-3.5-flash-lite"  # "gemini-3.6-flash"
 
-CV_STRUCTURED_PATH = "cv_structured.json"
-JOB_DESCRIPTION_PATH = "job_description.txt"
+CV_STRUCTURED_PATH = "examples/cv_structured.json"
+JOB_DESCRIPTION_PATH = "examples/job_description.txt"
 
 # The raw JSearch field is usually `job_description` — adjust this if your
 # `jobs` table column is named differently.
@@ -67,7 +67,7 @@ def fetch_cv_structure(user_id: int) -> dict:
     if row is None:
         raise ValueError(f"No user found with user_id={user_id}")
     if row["cv_structure"] is None:
-        raise ValueError(f"user_id={user_id} has no cv_structure yet — run cv_extract_agent.py first")
+        raise ValueError(f"user_id={user_id} has no cv_structure yet — run extract_agent.py first")
 
     return row["cv_structure"]  # psycopg2 already deserializes JSONB into a dict
 
@@ -309,6 +309,25 @@ def tailor_cv(structured_cv: dict, job_description: str) -> dict:
     return {"sections": tailored_sections}
 
 
+def apply_rewrites(tailored: dict) -> tuple[dict, set[tuple[int, int, int]]]:
+    """The CV as it reads with every paired rewrite in place of its original
+    line, and the (section, entry, bullet) positions that changed. Rewrites
+    without an original (see pair_rewrites) have no place, so they're left out."""
+    sections, rewritten = [], set()
+    for si, section in enumerate(tailored.get("sections", [])):
+        entries = []
+        for ei, entry in enumerate(section.get("entries", [])):
+            bullets = list(entry.get("bullets") or [])
+            for pair in entry.get("tailored_pairs") or []:
+                if pair.get("rewritten") and pair.get("original") in bullets:
+                    bi = bullets.index(pair["original"])
+                    bullets[bi] = pair["rewritten"]
+                    rewritten.add((si, ei, bi))
+            entries.append({**entry, "bullets": bullets})
+        sections.append({**section, "entries": entries})
+    return {"sections": sections}, rewritten
+
+
 def print_results(results: dict) -> None:
     print("\n" + "=" * 70)
     print("TAILORED CV (by section)")
@@ -367,6 +386,6 @@ if __name__ == "__main__":
         results = tailor_cv(structured_cv, job_description)
         print_results(results)
 
-        with open("tailored_output.json", "w", encoding="utf-8") as f:
+        with open("examples/tailored_output.json", "w", encoding="utf-8") as f:
             json.dump(results, f, indent=2)
-        print("\n\nFull structured result saved to tailored_output.json")
+        print("\n\nFull structured result saved to examples/tailored_output.json")
