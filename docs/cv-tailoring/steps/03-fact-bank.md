@@ -1,6 +1,6 @@
 # Step 3: Fact bank
 
-**Phase:** Truth and gates · **Depends on:** step 2 · **Status:** Not started
+**Phase:** Truth and gates · **Depends on:** step 2 · **Status:** Built (11 Dec 2026). Run migration 009, then confirm your facts. See the [build log](../BUILD_LOG.md#step-3-fact-bank-11-dec-2026)
 
 ## Goal
 

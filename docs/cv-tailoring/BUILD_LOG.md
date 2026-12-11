@@ -205,3 +205,69 @@ By rule: `max_two_lines` 8 (6 run to about 3 lines, 2 leave short orphans), `no_
 - Running with `--case` prints scores but saves nothing, so a partial run can't overwrite the full results.
 
 **Next**: add your cases and run it. Paste the summary table here as the real baseline. Then Step 3, the fact bank.
+
+---
+
+## Step 3: Fact bank (11 Dec 2026)
+
+**Status**: built and tested. To use it: run `migrations/009_fact_bank.sql` in Supabase, then confirm your facts on the My CV page.
+
+**What we built**
+- A **fact bank**: a list of small, true facts about you, each traced to where it came from. Later steps may only write claims that a *confirmed* fact backs up.
+- **Find facts in my CV**: one Gemini call splits every CV line (except Skills) into facts. Then **code** checks each one against the line it came from:
+  - a fact with a number the line doesn't have is dropped
+  - a fact naming a tool the line and its entry never mention is dropped
+  - a fact's tool tags keep only the tools the fact itself names
+  - the project (used for grouping) comes from the CV entry, not the AI
+- Every fact read from the CV starts **unconfirmed**. Only you confirm it. Facts you type in yourself start confirmed.
+- Re-reading the CV skips lines already read (each fact stores its exact source line), so a re-run only adds facts from new or changed lines and never touches your confirmed ones.
+- `cv_tailor/llm.py`: the one way the new pipeline calls Gemini. Each step names itself ("fact_seed") and `MODELS` maps it to a model. Answers are parsed into a Pydantic schema; a bad answer is retried once and a rate limit waits and retries.
+- Evals: a claim now counts as supported if the starting CV **or a confirmed fact** has it (`--no-facts` to turn that off).
+
+**How you use it**
+1. Run `migrations/009_fact_bank.sql` once in the Supabase SQL editor.
+2. **My CV → Facts → Find facts in my CV.** Facts appear grouped by project, greyed out until confirmed. The tab shows how many are left to confirm.
+3. For each fact: **Confirm** it if it's true and your own work, **edit** it (saving an edit confirms it), or **delete** it. **Confirm all** confirms a whole project at once.
+4. **+ Add fact** for anything not on your CV (a fact you add is confirmed straight away).
+5. After uploading a new CV, the CV tab shows "Go to Facts", and **Find facts** reads only the new lines.
+
+**Files changed**
+- `migrations/009_fact_bank.sql` (new): `fact_bank` table, RLS on
+- `src/job_hunt_agent/cv_tailor/llm.py`, `facts.py` (new)
+- `src/job_hunt_agent/cv_tailor/rules.py`: `numbers()` moved here (shared by facts and evals)
+- `src/job_hunt_agent/api.py`: `GET/POST /api/facts`, `POST /api/facts/seed`, `POST /api/facts/confirm`, `PATCH/DELETE /api/facts/{id}`. Guests get an empty list and can't change anything.
+- `front-end/src/v2/Facts.jsx` (new), `CVPage.jsx` (CV / Facts tabs, "Go to Facts" after an upload), `v2.css`
+- `evals/metrics.py`, `evals/run.py`: confirmed facts count as support
+- `tests/test_facts.py` (new, 19 tests); `README.md` API table
+
+**Trying it on real data** (`examples/cv_structured.json`, your September CV; 4 Gemini calls in total, no database)
+
+The first run worked (17 facts, none dropped), but reading the output showed four problems. Each was fixed and checked with another run:
+
+| Problem in the output | Fix |
+| --- | --- |
+| Every fact started "The student redesigned…" | Prompt: write it like a CV line, verb first, no subject |
+| Every EGCO fact was tagged with all 8 tools from the job's tech-stack line, implying e.g. SAP BW was used for the retry framework | Code: keep only tools the fact's own text names |
+| "…compute by 86%" and "…runtime by 37%" became two near-identical facts | Prompt: one fact per piece of work, with its results together |
+| "**Completed** Bachelor of Engineering…" for a degree that ends in 2029; then, after a fix, "**Studying** at Triam Udom" for school you finished in 2025 | Prompt: education is current standing unless the entry's dates show it's finished, and the entry's dates are now passed to the model |
+
+Final run: 16 facts, 0 dropped, about 2,700 tokens. Every fact read correctly.
+
+**What I learned**
+- **Grounding means three things working together**: the LLM only sees the source line, code rejects anything with a number or tool the line doesn't have, and a human confirms the rest. Each one catches what the others miss.
+- **Code can check numbers and names, but not meaning.** "Completed a degree" vs "studying a degree" has no number in it. No check in code would catch it. That's why every fact starts unconfirmed.
+- **Give the model the context it needs, and only that.** The high-school mistake happened because the model couldn't see the entry's dates. Once it could, it got both education facts right.
+- **Move decisions from the LLM to code when you can.** The project name now comes straight from the CV entry, so grouping is always consistent and the prompt is simpler.
+- **Structured output** (`response_schema` + Pydantic) gives a checked object instead of text to parse.
+
+**Changed from the plan**
+- Seeding is **one call for the whole CV**, not one per entry (fewer calls, kinder to the rate limit).
+- Seeding runs when you click **Find facts in my CV**, not automatically on upload, so uploads stay fast and you see what's happening.
+- Added `source_text` (the exact source line) so re-reading the CV skips lines already done.
+- The LLM no longer picks the project name; code takes it from the CV entry.
+
+**Not done yet**
+- Migration 009 isn't run, so the Facts tab hasn't been tried in the browser against the real database. Until it's run, the tab shows "run migrations/009_fact_bank.sql".
+- A job's tech-stack line ("Microsoft Fabric · PySpark · …") doesn't become facts, because it isn't a bullet. Add those tools as a fact by hand if you want tailoring to use them.
+
+**Next**: Step 4, rules per user (move the rule checker's rules into the database, with a Rules tab to turn them on/off and edit them).

@@ -157,7 +157,7 @@ Migration numbers are set when each step is built.
 | --- | --- | --- | --- |
 | 1 | [Rule checker](steps/01-rule-checker.md) | Deterministic guardrails: code decides | Done |
 | 2 | [Eval harness + baseline](steps/02-eval-harness.md) | Evals before features, baselines, record/replay | Built: needs your cases |
-| 3 | [Fact bank](steps/03-fact-bank.md) | Grounding, provenance, structured output | Not started |
+| 3 | [Fact bank](steps/03-fact-bank.md) | Grounding, provenance, structured output | Built: run migration 009 |
 | 4 | [Rules per user](steps/04-rules-per-user.md) | Rules as data: prompt text vs check function | Not started |
 | 5 | [JD parser + eligibility gate](steps/05-jd-parser-eligibility.md) | LLM extracts, code decides; content-hash caching | Not started |
 | 6 | [Pipeline skeleton + runs](steps/06-pipeline-skeleton.md) | Orchestration, state, tracing, background runs | Not started |

@@ -311,6 +311,14 @@ def mentions(text: str, phrase: str) -> bool:
     return re.search(rf"(?<![a-z0-9]){re.escape(p)}{end}", text) is not None
 
 
+NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)*")
+
+
+def numbers(text: str) -> set[str]:
+    """Every number in the text, commas dropped: "240M+ rows, 1,111 items" -> {"240", "1111"}."""
+    return {n.replace(",", "") for n in NUMBER_RE.findall(text)}
+
+
 def check_skills_backed(cv: dict, ctx: CheckContext) -> list[Violation]:
     """Behaviour spec §4: anything in Skills should appear in a bullet. The
     entry headings count too, e.g. a tech-stack line under a job title."""

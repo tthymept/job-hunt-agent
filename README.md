@@ -174,6 +174,7 @@ uv run python -m evals.run       # run every pipeline, write evals/results/summa
 | Tracker | `GET/POST /api/tracker`, `PATCH /api/tracker/{id}/status`, `PATCH /api/tracker/{id}/edit`, `PATCH /api/tracker/{id}/tab`, `PATCH /api/tracker/{id}/history/{stage_id}`, `PATCH /api/tracker/{id}/notes`, `POST/DELETE /api/tracker/{id}/upload?kind=cv\|cover_letter`, `POST /api/tracker/{id}/generate-bullets` |
 | Tabs | `GET/POST /api/tabs`, `PATCH/DELETE /api/tabs/{id}`, `PUT /api/tabs/{id}/order` |
 | CV | `GET/POST /api/cv`, `GET /api/cv/file` |
+| Facts | `GET/POST /api/facts`, `POST /api/facts/seed`, `POST /api/facts/confirm`, `PATCH/DELETE /api/facts/{id}` |
 | Interests | `GET/POST /api/interests`, `PATCH/DELETE /api/interests/{id}` |
 | Other | `GET /api/health`, `GET /api/me` |
 

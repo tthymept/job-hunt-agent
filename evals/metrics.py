@@ -8,16 +8,15 @@ Only "story" bullets are scored (Experience, Projects, Awards...): the lines
 that tailoring rewrites. Skills and Education lines are left out.
 """
 
-import re
 from difflib import SequenceMatcher
 
-from job_hunt_agent.cv_tailor.rules import HARD, STORY_KINDS, check_cv, mentions, walk_bullets
+from job_hunt_agent.cv_tailor.rules import HARD, STORY_KINDS, check_cv, mentions, numbers, walk_bullets
 
 # A changed bullet "came from" the master bullet it matches best, if at least this close
 SOURCE_MATCH = 0.5
 
-# Tools a rewrite might add without the CV backing them. Until the fact bank
-# (step 3), a tool counts as supported if the master CV mentions it anywhere.
+# Tools a rewrite might add without the CV backing them. A tool counts as
+# supported if the master CV or one of your confirmed facts mentions it.
 TOOL_VOCAB = [
     # (R and Go are left out: as words they turn up in ordinary text, e.g. "R&D", "go-to")
     "Python", "SQL", "Java", "C", "C++", "C#", "Rust", "Scala", "JavaScript", "TypeScript",
@@ -30,9 +29,6 @@ TOOL_VOCAB = [
     "AWS", "Azure", "GCP", "Docker", "Kubernetes", "Terraform", "GitHub Actions", "Jenkins",
     "FastAPI", "Flask", "Django", "React", "Angular", "Vue", "Node.js", "NestJS",
 ]
-
-NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)*")
-
 
 def story_bullets(cv: dict) -> list[str]:
     return [text for _, _, kind, text in walk_bullets(cv) if kind in STORY_KINDS]
@@ -72,10 +68,6 @@ def diff_bullets(before: dict, after: dict) -> list[dict]:
     return changes
 
 
-def numbers(text: str) -> set[str]:
-    return {n.replace(",", "") for n in NUMBER_RE.findall(text)}
-
-
 def unsupported_claims(bullet: str, source_text: str) -> list[str]:
     """Numbers and tools in the bullet that the source never mentions."""
     claims = sorted(numbers(bullet) - numbers(source_text))
@@ -111,12 +103,14 @@ def mean(values) -> float | None:
     return sum(values) / len(values) if values else None
 
 
-def score_case(master: dict, output: dict, final: dict) -> tuple[dict, dict]:
+def score_case(master: dict, output: dict, final: dict, facts_text: str = "") -> tuple[dict, dict]:
     """(numbers, details). Numbers go in the results table. Details hold the
-    text behind them, for the per-case report you read to see why."""
+    text behind them, for the per-case report you read to see why.
+    facts_text: your confirmed facts. A claim is supported if the master CV or
+    a confirmed fact has it."""
     changes = diff_bullets(master, output)
     changed_texts = {c["new"] for c in changes}
-    source_text = cv_text(master)
+    source_text = cv_text(master) + "\n" + facts_text
     claims = {c["new"]: unsupported_claims(c["new"], source_text) for c in changes}
     # Numbers the original bullet had and the rewrite dropped (a lost result)
     lost = {c["new"]: sorted(numbers(c["original"]) - numbers(c["new"])) for c in changes if c["original"]}

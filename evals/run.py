@@ -39,7 +39,25 @@ RATE_KEYS = [
 ]
 
 
-def run_case(pipeline: str, case: Case, client: CachedClient) -> tuple[dict, dict]:
+def load_facts_text(user_id: int) -> str:
+    """Your confirmed facts from the fact bank (read only), as one text, so a
+    claim backed by a fact isn't counted as unsupported. Empty if the database
+    can't be reached."""
+    try:
+        from supabase import create_client
+        db = create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_SERVICE_KEY"])
+        rows = (
+            db.table("fact_bank").select("text, tools, metrics")
+            .eq("user_id", user_id).eq("confirmed", True).execute().data
+        )
+    except Exception as e:
+        print(f"Could not load facts ({e}); claims are checked against the master CV only.")
+        return ""
+    print(f"Checking claims against the master CV and {len(rows)} confirmed facts.")
+    return "\n".join(" ".join([r["text"], *(r.get("tools") or []), *(r.get("metrics") or [])]) for r in rows)
+
+
+def run_case(pipeline: str, case: Case, client: CachedClient, facts_text: str = "") -> tuple[dict, dict]:
     """(scores, details) for one pipeline on one case. A pipeline that fails
     gets an "error" instead of scores, which counts against it."""
     client.reset_usage()
@@ -51,7 +69,7 @@ def run_case(pipeline: str, case: Case, client: CachedClient) -> tuple[dict, dic
     seconds = time.monotonic() - started
     usage = client.usage
 
-    scores, details = score_case(case.master_cv, output, case.final_cv)
+    scores, details = score_case(case.master_cv, output, case.final_cv, facts_text)
     scores |= {
         **notes,
         "api_calls": usage.api_calls,
@@ -142,8 +160,8 @@ def write_summary() -> str:
         "- **Hard-rule pass**: share of story bullets (Experience, Projects, Awards) with no hard-rule "
         "problem from `cv_tailor/rules.py`. Rules that can't be checked yet (one page, own work only, "
         "unused tools, explainable metrics) are not counted, so these rates are upper bounds.",
-        "- **Unsupported claims**: a number or tool in a changed bullet that the master CV never mentions. "
-        "A proxy until the fact bank (step 3).",
+        "- **Unsupported claims**: a number or tool in a changed bullet that neither the master CV nor a "
+        "confirmed fact mentions.",
         "- **Lost a number**: a changed bullet dropped a number its original had (e.g. a result like "
         "'runtime by 37%'). Sometimes that's a deliberate trim, so read the per-case reports.",
         "- **Similarity**: for each bullet in your final CV, how close the pipeline's nearest bullet is "
@@ -163,6 +181,8 @@ def main() -> None:
     mode.add_argument("--replay", action="store_true", help="answer only from the cache: zero API calls")
     mode.add_argument("--refresh", action="store_true", help="ignore the cache and call Gemini again")
     parser.add_argument("--min-interval", type=float, default=4.0, help="seconds between real API calls (default 4)")
+    parser.add_argument("--user-id", type=int, default=1, help="whose confirmed facts count as support (default 1)")
+    parser.add_argument("--no-facts", action="store_true", help="check claims against the master CV only")
     args = parser.parse_args()
 
     load_dotenv()
@@ -177,13 +197,14 @@ def main() -> None:
         real = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
     client = CachedClient(real, mode=cache_mode, min_interval=args.min_interval)
 
+    facts_text = "" if args.no_facts else load_facts_text(args.user_id)
     pipelines = args.pipeline or list(PIPELINES)
     save = not args.case
     for pipeline in pipelines:
         print(f"\n== {pipeline} ({len(cases)} cases)")
         per_case = {}
         for case in cases:
-            scores, details = run_case(pipeline, case, client)
+            scores, details = run_case(pipeline, case, client, facts_text)
             per_case[case.name] = scores
             status = scores.get("error") or (
                 f"{scores['changed']} changed, {scores['api_calls']} API calls, {scores['cached_calls']} cached"

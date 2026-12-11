@@ -25,6 +25,7 @@ from pydantic import BaseModel
 from supabase import create_client, Client
 from job_hunt_agent.extract_agent import extract_cv_structure
 from job_hunt_agent.tailor_agent import apply_rewrites, tailor_cv
+from job_hunt_agent.cv_tailor.facts import find_facts
 from job_hunt_agent.cv_tailor.rules import Violation, check_bullet, check_cv, section_kind
 import psycopg2
 import pycountry
@@ -1474,6 +1475,171 @@ def upload_master_cv(file: UploadFile = File(...)):
         payload["warning"] = warning
     return payload
 
+
+
+# ---------- Fact bank ----------
+# Small, true facts about the user that CV tailoring may use (cv_tailor/facts.py).
+# Facts read from the CV start unconfirmed; only the user confirms them.
+
+MAX_FACT_CHARS = 400
+MAX_PROJECT_CHARS = 150
+MAX_FACT_LIST_ITEMS = 20
+
+
+def load_facts(uid: int) -> list[dict]:
+    return supabase.table("fact_bank").select("*").eq("user_id", uid).order("fact_id").execute().data
+
+
+def fact_payload(row: dict) -> dict:
+    return {
+        "id": row["fact_id"],
+        "project": row["project_or_role"],
+        "text": row["text"],
+        "tools": row.get("tools") or [],
+        "metrics": row.get("metrics") or [],
+        "source": row["source_type"],
+        "sourceRef": row.get("source_ref"),
+        "confirmed": row["confirmed"],
+    }
+
+
+def clean_list(items: list[str] | None, what: str) -> list[str]:
+    cleaned = [i.strip() for i in items or [] if i and i.strip()]
+    if len(cleaned) > MAX_FACT_LIST_ITEMS or any(len(i) > 80 for i in cleaned):
+        raise HTTPException(status_code=400, detail=f"Too many or too long {what}.")
+    return cleaned
+
+
+def is_duplicate_error(error: Exception) -> bool:
+    return "23505" in str(error)  # Postgres unique_violation
+
+
+@app.get("/api/facts")
+def list_facts(request: Request):
+    # The facts are the owner's CV, so a guest gets none
+    if is_guest(request):
+        return {"facts": [], "locked": True}
+    return {"facts": [fact_payload(r) for r in load_facts(get_current_user_id())]}
+
+
+@app.post("/api/facts/seed")
+def seed_facts():
+    """Reads facts from the CV lines not read before, and adds them unconfirmed."""
+    uid = get_current_user_id()
+    user_rows = supabase.table("users").select("cv_structure").eq("user_id", uid).execute().data
+    cv_structure = user_rows[0].get("cv_structure") if user_rows else None
+    if not cv_structure:
+        raise HTTPException(status_code=400, detail="Upload your CV first.")
+
+    existing = load_facts(uid)
+    read_before = {r["source_text"] for r in existing if r.get("source_text")}
+    try:
+        found, dropped, _ = find_facts(cv_structure, skip_texts=read_before)
+    except Exception as e:
+        print(f"Fact seeding failed: {e}")
+        raise HTTPException(status_code=502, detail="Reading facts from your CV failed (it may be rate limited). Try again in a minute.")
+    for d in dropped:
+        print(f"Fact dropped ({d['reason']}): {d['text']}")
+
+    known = {r["text"].strip().lower() for r in existing}
+    new = [f for f in found if f["text"].lower() not in known]
+    if new:
+        supabase.table("fact_bank").insert([{**f, "user_id": uid} for f in new]).execute()
+    return {"added": len(new), "dropped": len(dropped), "facts": [fact_payload(r) for r in load_facts(uid)]}
+
+
+class FactBody(BaseModel):
+    project: str
+    text: str
+    tools: list[str] = []
+    metrics: list[str] = []
+
+
+@app.post("/api/facts")
+def add_fact(body: FactBody):
+    """A fact typed in by hand: it's the user's own word, so it starts confirmed."""
+    uid = get_current_user_id()
+    project = clean_text(body.project, MAX_PROJECT_CHARS, "project")
+    text = clean_text(body.text, MAX_FACT_CHARS, "fact")
+    if not project or not text:
+        raise HTTPException(status_code=400, detail="A fact needs a project and some text.")
+    try:
+        rows = supabase.table("fact_bank").insert({
+            "user_id": uid,
+            "project_or_role": project,
+            "text": text,
+            "tools": clean_list(body.tools, "tools"),
+            "metrics": clean_list(body.metrics, "metrics"),
+            "source_type": "manual",
+            "confirmed": True,
+        }).execute().data
+    except Exception as e:
+        if is_duplicate_error(e):
+            raise HTTPException(status_code=409, detail="You already have this fact.")
+        raise
+    return fact_payload(rows[0])
+
+
+class FactUpdateBody(BaseModel):
+    project: str | None = None
+    text: str | None = None
+    tools: list[str] | None = None
+    metrics: list[str] | None = None
+    confirmed: bool | None = None
+
+
+@app.patch("/api/facts/{fact_id}")
+def update_fact(fact_id: int, body: FactUpdateBody):
+    uid = get_current_user_id()
+    changes = {}
+    if body.project is not None:
+        changes["project_or_role"] = clean_text(body.project, MAX_PROJECT_CHARS, "project")
+    if body.text is not None:
+        changes["text"] = clean_text(body.text, MAX_FACT_CHARS, "fact")
+    # Sent but left empty: clean_text turned it into None
+    if any(changes.get(key, "") is None for key in ("project_or_role", "text")):
+        raise HTTPException(status_code=400, detail="A fact needs a project and some text.")
+    if body.tools is not None:
+        changes["tools"] = clean_list(body.tools, "tools")
+    if body.metrics is not None:
+        changes["metrics"] = clean_list(body.metrics, "metrics")
+    if body.confirmed is not None:
+        changes["confirmed"] = body.confirmed
+    changes["updated_at"] = datetime.now(timezone.utc).isoformat()
+    try:
+        rows = supabase.table("fact_bank").update(changes).eq("fact_id", fact_id).eq("user_id", uid).execute().data
+    except Exception as e:
+        if is_duplicate_error(e):
+            raise HTTPException(status_code=409, detail="You already have this fact.")
+        raise
+    if not rows:
+        raise HTTPException(status_code=404, detail="Fact not found.")
+    return fact_payload(rows[0])
+
+
+class ConfirmFactsBody(BaseModel):
+    ids: list[int]
+
+
+@app.post("/api/facts/confirm")
+def confirm_facts(body: ConfirmFactsBody):
+    """Confirms several facts at once (e.g. every fact of one project)."""
+    uid = get_current_user_id()
+    if body.ids:
+        supabase.table("fact_bank").update({
+            "confirmed": True,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }).in_("fact_id", body.ids).eq("user_id", uid).execute()
+    return {"facts": [fact_payload(r) for r in load_facts(uid)]}
+
+
+@app.delete("/api/facts/{fact_id}")
+def delete_fact(fact_id: int):
+    uid = get_current_user_id()
+    rows = supabase.table("fact_bank").delete().eq("fact_id", fact_id).eq("user_id", uid).execute().data
+    if not rows:
+        raise HTTPException(status_code=404, detail="Fact not found.")
+    return {"deleted": fact_id}
 
 
 # ---------- Search interests ----------
