@@ -31,8 +31,12 @@ from dotenv import load_dotenv
 from google import genai
 from google.genai import types
 
+from job_hunt_agent.cv_tailor.llm import MeteredClient
+
 load_dotenv()
-client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+# Metered: every call waits and retries while Gemini is rate limited, and
+# counts against the budget of a tailoring run (cv_tailor/llm.py)
+client = MeteredClient(genai.Client(api_key=os.environ["GEMINI_API_KEY"]))
 DATABASE_URL = os.environ["DATABASE_URL"]  # Neon Postgres connection string
 
 EMBED_MODEL = "gemini-embedding-001"

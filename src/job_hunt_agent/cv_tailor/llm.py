@@ -9,12 +9,13 @@ The one way cv_tailor calls Gemini.
   uses. Swapping the model for one node is a one-line change.
 - The answer is parsed into the Pydantic schema you pass. That gives a
   checked object, not text to pick apart.
-- A rate limit (429) is retried after a wait. An answer that doesn't fit the
+- A rate limit (429) or an overloaded Gemini (503) is retried after a wait;
+  if it never clears, RateLimited is raised. An answer that doesn't fit the
   schema is retried once, then the call fails with a clear error.
 - Inside a pipeline run (budget_scope), every call counts against the run's
   Budget, and a call past it raises BudgetExceeded instead of reaching Gemini.
-  MeteredClient does the same for code that calls Gemini directly (the
-  classic tailor agent).
+  MeteredClient gives code that calls Gemini directly (the classic tailor
+  agent) the same retries and budget.
 """
 
 import os
@@ -38,7 +39,10 @@ MODELS = {
     "jd_parse": DEFAULT_MODEL,
 }
 
-RATE_LIMIT_WAITS = [5, 15, 30]  # seconds to wait after each 429 before trying again
+# Seconds to wait before each retry when Gemini says "too many requests" (429)
+# or "overloaded" (503). Long enough to get past a per-minute limit; a daily
+# limit still fails after the last one, with a clear RateLimited error.
+RETRY_WAITS = [5, 15, 30, 60]
 
 
 class LLMError(Exception):
@@ -102,49 +106,60 @@ def after_call(response) -> None:
         budget.record(response)
 
 
+class RateLimited(Exception):
+    """Gemini kept saying "too many requests" or "overloaded" after every retry."""
+
+
+def is_retryable(error: Exception) -> bool:
+    """A rate limit (429) or Gemini being overloaded (503): worth waiting for."""
+    code = getattr(error, "code", None)
+    text = str(error)
+    return code in (429, 503) or "RESOURCE_EXHAUSTED" in text or "UNAVAILABLE" in text
+
+
+def with_retries(call):
+    """Runs call() as one budgeted Gemini call: checked against the run's
+    budget first, retried after a wait while Gemini is rate limited or
+    overloaded, and counted once it succeeds."""
+    before_call()
+    for wait in RETRY_WAITS + [None]:
+        try:
+            response = call()
+        except Exception as e:
+            if not is_retryable(e):
+                raise
+            if wait is None:
+                raise RateLimited(f"Gemini is rate limited or busy: {e}") from e
+            time.sleep(wait)
+            continue
+        after_call(response)
+        return response
+
+
 class _MeteredModels:
     def __init__(self, real):
         self.real = real
 
     def generate_content(self, **kwargs):
-        before_call()
-        response = self.real.generate_content(**kwargs)
-        after_call(response)
-        return response
+        return with_retries(lambda: self.real.generate_content(**kwargs))
 
     def embed_content(self, **kwargs):
-        before_call()
-        response = self.real.embed_content(**kwargs)
-        after_call(response)
-        return response
+        return with_retries(lambda: self.real.embed_content(**kwargs))
 
 
 class MeteredClient:
-    """Wraps a genai client so its calls count against the current run's
-    budget. Outside a run it passes calls straight through."""
+    """Wraps a genai client (the classic tailor agent's) so its calls get the
+    same retries as generate() and count against the current run's budget.
+    Outside a run, nothing is counted."""
 
     def __init__(self, real):
         self.real = real
         self.models = _MeteredModels(real.models)
 
 
-def is_rate_limit(error: Exception) -> bool:
-    return getattr(error, "code", None) == 429 or "RESOURCE_EXHAUSTED" in str(error)
-
-
 def generate(model: str, prompt: str, config) -> object:
-    """One Gemini call, retried while rate limited."""
-    before_call()
-    for wait in RATE_LIMIT_WAITS + [None]:
-        try:
-            response = client.models.generate_content(model=model, contents=prompt, config=config)
-        except Exception as e:
-            if wait is None or not is_rate_limit(e):
-                raise
-            time.sleep(wait)
-            continue
-        after_call(response)
-        return response
+    """One Gemini call, with retries and budget (see with_retries)."""
+    return with_retries(lambda: client.models.generate_content(model=model, contents=prompt, config=config))
 
 
 def call_structured(node: str, prompt: str, schema: type[BaseModel], temperature: float = 0.0):

@@ -9,8 +9,8 @@ The tailoring pipeline, written as a plain-Python state machine:
     budget  the most AI calls and tokens a run may use (llm.Budget)
 
 A run ends early when a step sets state.stopped_reason: a job the fit check
-blocks (unless the user chose "Tailor anyway"), the budget running out, or an
-error. The runner never talks to the database: the caller passes
+blocks (unless the user chose "Tailor anyway"), the budget running out,
+Gemini's rate limit not clearing after retries, or an error. The runner never talks to the database: the caller passes
 `on_progress` to save the trace as it changes (api.py) or ignores it (evals).
 
 Step 11 rebuilds this with LangGraph. Writing it by hand first shows what such
@@ -26,7 +26,7 @@ from typing import Callable
 from job_hunt_agent import tailor_agent
 from job_hunt_agent.cv_tailor.eligibility import check_eligibility
 from job_hunt_agent.cv_tailor.jd_parser import parse_jd
-from job_hunt_agent.cv_tailor.llm import Budget, BudgetExceeded, MeteredClient, budget_scope
+from job_hunt_agent.cv_tailor.llm import Budget, BudgetExceeded, RateLimited, budget_scope
 from job_hunt_agent.cv_tailor.rules import CheckContext
 from job_hunt_agent.cv_tailor.state import TailorState
 from job_hunt_agent.cv_tailor.suggestions import tailored_groups
@@ -85,10 +85,8 @@ def check_fit(state: TailorState, ctx: RunContext) -> TailorState:
 
 
 def write_suggestions(state: TailorState, ctx: RunContext) -> TailorState:
-    # The classic agent calls Gemini itself: meter it so its calls count too.
-    # The wrapper holds no state, so installing it once for every run is safe.
-    if not isinstance(tailor_agent.client, MeteredClient):
-        tailor_agent.client = MeteredClient(tailor_agent.client)
+    # The classic agent calls Gemini through its own MeteredClient, so its
+    # calls get retries and count against this run's budget too
     with contextlib.redirect_stdout(io.StringIO()):  # tailor_cv prints its progress
         state.tailored = tailor_agent.tailor_cv(state.cv, state.jd_text)
     entries = [e for s in state.tailored.get("sections", []) for e in s.get("entries", [])]
@@ -148,6 +146,11 @@ def run_pipeline(state: TailorState, nodes: list[Node], ctx: RunContext) -> Tail
                 state.stopped_reason = f"budget: {e}"
                 entry["status"] = "stopped"
                 entry["note"] = f"Stopped: {e}"
+            except RateLimited:
+                # Still limited after every retry: most likely the daily limit
+                state.stopped_reason = "rate_limited"
+                entry["status"] = "stopped"
+                entry["note"] = "Stopped: Gemini's rate limit didn't clear after several retries"
             except Exception as e:
                 state.stopped_reason = f"error: {type(e).__name__}: {e}"
                 entry["status"] = "failed"

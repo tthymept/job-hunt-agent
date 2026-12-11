@@ -104,6 +104,65 @@ def test_the_budget_stops_a_run_before_the_call_that_would_pass_it(monkeypatch):
     assert (ctx.trace[0]["llmCalls"], ctx.trace[0]["tokensIn"], ctx.trace[0]["tokensOut"]) == (2, 200, 20)
 
 
+class FlakyModels(FakeModels):
+    """Says "too many requests" (or "overloaded") a few times, then answers."""
+
+    def __init__(self, failures):
+        super().__init__()
+        self.failures = list(failures)
+
+    def generate_content(self, **kwargs):
+        if self.failures:
+            self.calls += 1
+            raise self.failures.pop(0)
+        return super().generate_content(**kwargs)
+
+
+def no_waiting(monkeypatch):
+    waits = []
+    monkeypatch.setattr(llm.time, "sleep", waits.append)
+    return waits
+
+
+def test_rate_limits_and_overloads_are_waited_out(monkeypatch):
+    waits = no_waiting(monkeypatch)
+    flaky = FlakyModels([RuntimeError("429 RESOURCE_EXHAUSTED"), RuntimeError("503 UNAVAILABLE")])
+    metered = MeteredClient(SimpleNamespace(models=flaky))
+    budget = Budget(max_calls=5, max_tokens=10_000)
+    with budget_scope(budget):
+        metered.models.generate_content(model="m", contents="p")
+    assert waits == llm.RETRY_WAITS[:2]
+    assert budget.used.calls == 1  # only the answer counts, not the refused tries
+
+
+def test_a_limit_that_never_clears_stops_the_run_clearly(monkeypatch):
+    no_waiting(monkeypatch)
+    flaky = FlakyModels([RuntimeError("429 RESOURCE_EXHAUSTED")] * 10)
+    monkeypatch.setattr(llm, "client", SimpleNamespace(models=flaky))
+
+    def call(state, ctx):
+        llm.generate("m", "prompt", None)
+
+    ctx = RunContext(rules=CheckContext())
+    state = run_pipeline(make_state(), [step("a", call), step("b")], ctx)
+    assert state.stopped_reason == "rate_limited"
+    assert [e["status"] for e in ctx.trace] == ["stopped", "skipped"]
+    assert flaky.calls == len(llm.RETRY_WAITS) + 1
+
+
+def test_other_errors_are_not_retried(monkeypatch):
+    waits = no_waiting(monkeypatch)
+    metered = MeteredClient(SimpleNamespace(models=FlakyModels([ValueError("bad request")])))
+    with pytest.raises(ValueError):
+        metered.models.generate_content(model="m", contents="p")
+    assert waits == []
+
+
+def test_the_classic_agent_is_metered_from_the_start():
+    # So the Classic button gets the retries too, not only pipeline runs
+    assert isinstance(tailor_agent.client, MeteredClient)
+
+
 def test_the_metered_client_counts_only_inside_a_run():
     fake = FakeModels()
     metered = MeteredClient(SimpleNamespace(models=fake))
@@ -149,7 +208,8 @@ def test_the_whole_first_pipeline_with_a_fake_gemini(monkeypatch):
             meta = SimpleNamespace(prompt_token_count=50, candidates_token_count=5)
             return SimpleNamespace(text='["Built 3 data pipelines — fast"]', usage_metadata=meta)
 
-    monkeypatch.setattr(tailor_agent, "client", SimpleNamespace(models=FakeTailorModels()))
+    # Wrapped like the real client, so its calls count against the run
+    monkeypatch.setattr(tailor_agent, "client", MeteredClient(SimpleNamespace(models=FakeTailorModels())))
     monkeypatch.setattr(tailor_agent, "_embedding_cache", {})
     ctx = RunContext(rules=CheckContext())
     state = run_pipeline(make_state(cv=cv, jd_profile=jd()), pipeline.PIPELINE_V1, ctx)

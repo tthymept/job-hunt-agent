@@ -7,6 +7,7 @@ import socket
 import ipaddress
 import hashlib
 import hmac
+import threading
 from html import unescape
 from pathlib import Path
 from urllib.parse import urlparse
@@ -1908,9 +1909,21 @@ def run_view(run: dict | None, now: datetime) -> dict | None:
             "stoppedReason": "interrupted: the run stopped before finishing (the server may have restarted)"}
 
 
+# One run at a time across all jobs: several started together would otherwise
+# add up to more Gemini calls a minute than the rate limit allows. The others
+# wait their turn, still showing "queued".
+RUN_SLOT = threading.Semaphore(1)
+
+
 def execute_run(uid: int, tracking_id: int, run: dict) -> None:
-    """Runs the pipeline for one tracked job and saves its progress as it goes.
-    Called in the background, so it never raises: a failure is saved on the run."""
+    """Runs the pipeline for one tracked job (waiting for any other run to
+    finish first) and saves its progress as it goes. Called in the background,
+    so it never raises: a failure is saved on the run."""
+    with RUN_SLOT:
+        run_and_save(uid, tracking_id, run)
+
+
+def run_and_save(uid: int, tracking_id: int, run: dict) -> None:
     try:
         row = load_run_row(uid, tracking_id)
         description, title, employer = job_text(row)

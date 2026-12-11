@@ -450,7 +450,7 @@ Final run: 16 facts, 0 dropped, about 2,700 tokens. Every fact read correctly.
 - `src/job_hunt_agent/api.py`: the run endpoints and `execute_run`; the fit check's JD reading is split into small helpers the runs share
 - `front-end/src/v2/TailorRun.jsx`, `Suggestions.jsx` (new; `Suggestions.jsx` holds the suggestion list, copy buttons and rule badges, moved out of `Drawer.jsx`), `Drawer.jsx` (New / Classic), `v2.css`
 - `evals/pipelines.py` (`pipeline_v1`), `evals/llm_cache.py` (cache keys for configs holding a schema class)
-- `tests/test_pipeline.py` (new, 15 tests), `tests/test_evals.py` (`pipeline_v1` scores like `current`)
+- `tests/test_pipeline.py` (new, 19 tests, including the hardening below), `tests/test_evals.py` (`pipeline_v1` scores like `current`)
 
 **What I learned**
 - **An orchestrator is small.** State, a list of functions, a loop, a trace, and a rule for stopping: about 60 lines. Frameworks add more (branches, pausing for a human, resuming after a crash), which is what step 11 compares.
@@ -469,3 +469,19 @@ Final run: 16 facts, 0 dropped, about 2,700 tokens. Every fact read correctly.
 - Not tried in the browser: it needs migration 012 in Supabase first.
 
 **Next**: Step 7, the evidence mapper, the first real agent: for each requirement in the JD, it searches your confirmed facts with tool calls and shows a ✓ / ~ / ✗ requirements match.
+
+### Step 6, hardening: rate limits (11 Dec 2026)
+
+**Why**: you asked whether Gemini can take ~16 calls in 15 seconds. It did once, but the old tailor agent made 14 of those calls with **no retry**, so a "too many requests" answer (429) would have failed the whole run, and the Classic button too.
+
+**What changed**
+- **One retry path for every Gemini call** (`llm.with_retries`): a 429 (rate limit) or 503 (Gemini overloaded) waits 5, 15, 30, then 60 seconds and tries again. Other errors aren't retried. Only answers count against the run's budget, not refused tries.
+- **The old tailor agent uses it too**: its Gemini client is a `MeteredClient` from the moment it's created, so the Classic button gets retries as well, not just pipeline runs.
+- **A limit that never clears** (most likely the daily one) raises `RateLimited`. The run stops with a plain message ("Gemini's limit was reached… try again later") instead of a raw error.
+- **One run at a time across all jobs** (`RUN_SLOT` in `api.py`): starting several jobs at once no longer adds up to more calls a minute. The others show "queued" until it's their turn.
+
+**What I learned**
+- A retry only helps if **every** call path has it. The weak spot was the oldest code, which bypassed the new wrapper.
+- Retrying solves **per-minute** limits, not **daily** ones. So after a bounded number of waits, stop and say so plainly.
+- Limiting how many runs happen at once is the cheapest way to stay under a rate limit.
+- The real fix is fewer calls: steps 8 and 10 replace "one call per CV entry" with about one call for the whole CV.

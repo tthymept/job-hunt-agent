@@ -11,6 +11,10 @@ function stoppedMessage(reason) {
   if (!reason) return null
   if (reason === 'blocked') return 'Stopped after the fit check: it found a blocker. Choose Tailor anyway to go on.'
   if (reason.startsWith('budget')) return `Stopped: the run ${reason.replace('budget: ', '')}.`
+  if (reason === 'rate_limited') {
+    return "Stopped: Gemini's limit was reached and didn't clear after a couple of minutes. " +
+      'If it keeps happening, the daily limit is probably used up: try again later.'
+  }
   if (reason.startsWith('interrupted')) return 'The run stopped before finishing (the server may have restarted). Run it again.'
   return `Something went wrong: ${reason.replace('error: ', '')}`
 }
@@ -122,7 +126,8 @@ export default function TailorRun({ trackingId, held, tailorAnyway, onTailorAnyw
             {live ? 'Tailoring…' : starting ? 'Starting…' : run ? 'Run again' : 'Tailor my CV'}
           </button>
         )}
-        {live && <span className="fit-note">You can close this and come back.</span>}
+        {run?.status === 'queued' && <span className="fit-note">Starting (after any other job's run finishes)…</span>}
+        {run?.status === 'running' && <span className="fit-note">You can close this and come back.</span>}
       </div>
       {error && <p className="url-msg">{error}</p>}
       {!run && !error && (
