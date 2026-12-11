@@ -35,6 +35,8 @@ from job_hunt_agent.cv_tailor.jd_parser import JDProfile, description_hash, pars
 from job_hunt_agent.cv_tailor.jd_parser import tidy as tidy_jd_profile
 from job_hunt_agent.cv_tailor.jd_parser import model_name as jd_model_name
 from job_hunt_agent.cv_tailor.pipeline import PIPELINE as TAILOR_PIPELINE, RunContext, initial_trace, run_pipeline
+from job_hunt_agent.cv_tailor.review import TEXT_TYPES, decide, event_row, final_cv, review_progress
+from job_hunt_agent.cv_tailor.review import check_text as check_change
 from job_hunt_agent.cv_tailor.state import TailorState
 from job_hunt_agent.cv_tailor.rules import NOT_CHECKABLE_YET, CheckContext, check_bullet, context_from_rules
 from job_hunt_agent.cv_tailor.suggestions import issue_payload, tailored_groups
@@ -2015,7 +2017,10 @@ def run_and_save(uid: int, tracking_id: int, run: dict) -> None:
             usage={"llmCalls": used.calls, "tokensIn": used.tokens_in, "tokensOut": used.tokens_out},
             result={"suggestions": state.suggestions, "eligibility": state.eligibility,
                     "evidence": state.evidence, "fit": state.fit, "plan": state.plan,
-                    "cvSource": state.cv_source},
+                    "cvSource": state.cv_source,
+                    # The CV the plan's ids refer to, for review and the final CV (step 9)
+                    "cv": state.cv,
+                    "companyType": state.jd_profile.company_type if state.jd_profile else None},
         )
     except Exception as e:
         print(f"Tailoring run {run['runId']} failed: {e}")
@@ -2086,7 +2091,84 @@ def get_tailor_run(tracking_id: int, request: Request):
     if is_guest(request):
         return {"locked": True}
     row = load_run_row(get_current_user_id(), tracking_id)
-    return {"run": run_view(row.get("tailor_run"), datetime.now(timezone.utc))}
+    return {"run": with_review(run_view(row.get("tailor_run"), datetime.now(timezone.utc)))}
+
+
+# ---------- Reviewing a run's changes ----------
+# The user accepts, edits or rejects each change (cv_tailor/review.py). The
+# decision is kept on the run's change card, for the drawer and the final CV,
+# and as a row in cv_feedback_events, for learning later (step 13).
+
+def with_review(run: dict | None) -> dict | None:
+    """The run plus how far its review is and the final CV so far."""
+    result = (run or {}).get("result") or {}
+    if not result.get("plan") or result.get("cv") is None:
+        return run
+    cards = result["plan"]["changes"]
+    try:
+        final = final_cv(result["cv"], cards)
+    except Exception as e:
+        print(f"Could not build the final CV: {e}")
+        final = None
+    return {**run, "review": review_progress(cards), "finalCv": final}
+
+
+def reviewable(uid: int, tracking_id: int, run_id: str, change_id: str) -> tuple[dict, dict]:
+    """(run, change card) to review, or the HTTP error saying why not."""
+    run = load_run_row(uid, tracking_id).get("tailor_run")
+    if not run or run.get("runId") != run_id:
+        raise HTTPException(status_code=409, detail="This run has been replaced by a newer one. Reload to see it.")
+    result = run.get("result") or {}
+    if not result.get("plan") or result.get("cv") is None:
+        raise HTTPException(status_code=400, detail="This run has no changes to review.")
+    card = next((c for c in result["plan"]["changes"] if c["id"] == change_id), None)
+    if card is None:
+        raise HTTPException(status_code=404, detail="Change not found.")
+    return run, card
+
+
+class DecisionBody(BaseModel):
+    runId: str
+    action: Literal["accept", "edit", "reject", "undo"]
+    finalText: str | None = None
+    reasonTag: str | None = None
+
+
+@app.put("/api/tracker/{tracking_id}/tailor-run/changes/{change_id}")
+def decide_change(tracking_id: int, change_id: str, body: DecisionBody):
+    uid = get_current_user_id()
+    run, card = reviewable(uid, tracking_id, body.runId, change_id)
+    if body.action == "undo":
+        card.pop("decision", None)
+        supabase.table("cv_feedback_events").delete().eq("run_id", run["runId"]).eq(
+            "change_id", change_id).eq("user_id", uid).execute()
+    else:
+        try:
+            decision = decide(card, body.action, body.finalText, body.reasonTag,
+                              run["result"]["cv"], load_run_facts(uid), rule_context(uid))
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        card["decision"] = decision
+        supabase.table("cv_feedback_events").upsert(
+            event_row(uid, tracking_id, run, card, decision), on_conflict="run_id,change_id"
+        ).execute()
+    save_run(uid, tracking_id, run)
+    return {"run": with_review(run_view(run, datetime.now(timezone.utc)))}
+
+
+class CheckChangeBody(BaseModel):
+    runId: str
+    text: str
+
+
+@app.post("/api/tracker/{tracking_id}/tailor-run/changes/{change_id}/check")
+def check_change_text(tracking_id: int, change_id: str, body: CheckChangeBody):
+    """What an edited text breaks, while the user types: rules, lines, claims."""
+    uid = get_current_user_id()
+    run, card = reviewable(uid, tracking_id, body.runId, change_id)
+    if card["type"] not in TEXT_TYPES:
+        raise HTTPException(status_code=400, detail="Only a change with text can be edited.")
+    return check_change(card, body.text.strip(), run["result"]["cv"], load_run_facts(uid), rule_context(uid))
 
 
 # ---------- Search interests ----------

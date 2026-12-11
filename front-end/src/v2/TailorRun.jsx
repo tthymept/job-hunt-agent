@@ -242,7 +242,7 @@ export default function TailorRun({ trackingId, cvSources = [], held, tailorAnyw
           )}
           {run.status === 'done' && <RequirementsMatch evidence={run.result?.evidence} fit={run.result?.fit} />}
           {/* Runs from step 8 on have a plan; older runs had suggested bullets */}
-          {run.status === 'done' && run.result?.plan && <Plan plan={run.result.plan} />}
+          {run.status === 'done' && run.result?.plan && <Plan run={run} trackingId={trackingId} onRunUpdate={setRun} />}
           {suggestions && <SuggestionList groups={suggestions} />}
           {!live && <HowItWasMade run={run} />}
         </>

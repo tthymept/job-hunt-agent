@@ -15,7 +15,7 @@ function sourceLabel(fact) {
 
 // Add a fact, or edit one. onSave gets { project, text, tools, metrics } and
 // throws with the server's message if saving fails.
-function FactForm({ initial, saveLabel, onSave, onCancel }) {
+export function FactForm({ initial, saveLabel, onSave, onCancel }) {
   const [text, setText] = useState(initial?.text || '')
   const [project, setProject] = useState(initial?.project || '')
   const [tools, setTools] = useState(toText(initial?.tools))

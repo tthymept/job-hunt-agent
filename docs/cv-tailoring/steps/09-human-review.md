@@ -1,6 +1,6 @@
 # Step 9: Human review + feedback capture
 
-**Phase:** The pipeline · **Depends on:** step 8 · **Status:** Not started
+**Phase:** The pipeline · **Depends on:** step 8 · **Status:** Built (11 Dec 2026). Run migration 015. See the [build log](../BUILD_LOG.md#step-9-human-review--feedback-capture-11-dec-2026)
 
 ## Goal
 

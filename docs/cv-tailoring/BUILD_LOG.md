@@ -670,3 +670,41 @@ Saved JD readings now carry a **parser version**. Bumping it (now 2) makes every
 - **Never round a number next to a verdict it contradicts.** "About 12 weeks" next to "needs 12" reads as a bug, even when the maths is right underneath.
 - **Hard cut-offs need a margin.** Two days short of a minimum is a question for the recruiter, not a no.
 - **Cached AI answers need a version**, or fixing the prompt doesn't fix anything already saved.
+
+---
+
+## Step 9: Human review + feedback capture (11 Dec 2026)
+
+**Status**: built and tested, not yet tried in the browser. To use it: run `migrations/015_cv_feedback_events.sql`, then **Run again** on a job (runs from before this step can't be reviewed: they didn't save the CV they started from).
+
+**What we built**
+- **Accept / Edit / Reject** on every change card (`cv_tailor/review.py`, all code):
+  - **Accept** keeps the suggestion. A "check before using" change can't be accepted until it's fixed: one whose claims aren't in a confirmed fact becomes acceptable once you add the fact (**Add as fact** pre-fills the form), and one mixing two works or projects has to be edited.
+  - **Edit** opens the text with a **live check** as you type (half a second after you stop): estimated lines, rule badges, and any number or tool not in your confirmed facts. Your own words are yours to save, so the check warns rather than blocks.
+  - **Reject** offers one-click reasons: too long · not my wording · not true · not relevant · other, or none.
+  - **Undo** on any decision. Cuts and reorders can be accepted or rejected, not edited. The "Length" note has no buttons, since it isn't a change.
+- **Final CV**: the CV the run started from with every accepted or edited change made, a "3 of 5 changes reviewed" counter, **Copy all** (plain text, sections and bullets) and **Copy changed lines only**, plus a preview with the changed lines highlighted.
+- **Feedback events** (`cv_feedback_events`, the second and last new table): one row per decision with the original line, what the AI suggested, what you kept, the reason and the job's company type. Changing a decision updates its row; undo deletes it.
+- Decisions are also kept on the run's change cards, so the drawer shows them after a reload. Each request names its run, so a decision for a run that's been replaced is refused.
+- The run's result now keeps the CV it started from and the company type.
+- `evals/usage_report.py`: from your real decisions, how often each kind of change is accepted, edited or rejected, and why.
+
+**Files changed**
+- `migrations/015_cv_feedback_events.sql` (new)
+- `src/job_hunt_agent/cv_tailor/review.py` (new)
+- `src/job_hunt_agent/api.py`: `PUT …/tailor-run/changes/{id}` (accept / edit / reject / undo), `POST …/changes/{id}/check`; runs return the review progress and final CV
+- `front-end/src/v2/Plan.jsx` (buttons, edit box with live check, reasons, Add as fact, Final CV), `Facts.jsx` (the fact form is shared), `TailorRun.jsx`, `v2.css`
+- `evals/usage_report.py` (new)
+- `tests/test_review.py` (new, 17 tests)
+
+**What I learned**
+- **The human is a pipeline step too.** The run doesn't end when the AI is done: it ends when you've decided. Your decisions are its last input.
+- **Capture the why when it's cheap.** A reason chip is one click now; working out later why a suggestion was rejected, from a diff, is guesswork.
+- **Warn on your own words, block on the AI's.** An unbacked claim the AI wrote can't be accepted; the same claim in your own edit only gets a warning, because you're the one who knows whether it's true.
+- **Name the thing you're changing.** Each decision carries the run's ID, so a click on a stale page can't change a newer run.
+
+**Changed from the plan**
+- Runs keep `status: done`; how far the review has got is worked out from the decisions instead of a separate "reviewed" status.
+- The live check also flags claims not in your confirmed facts, not only rule problems.
+
+**Next**: Step 10, the writer agent: it writes each change's text itself and checks its own work with tools (rules, line count, facts) until it passes.

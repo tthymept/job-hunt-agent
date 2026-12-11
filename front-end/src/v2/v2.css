@@ -789,3 +789,26 @@ th.c-move .th-sort:hover{background:var(--hover);}
 .run-start-from{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:-4px 0 10px;}
 .run-start-from .fit-note{margin:0;}
 .run-start-from select{max-width:100%;height:32px;font-size:13px;}
+/* Review: deciding on each change, and the final CV */
+.change-actions{display:flex;gap:6px;flex-wrap:wrap;padding:4px 12px 10px;}
+.change-actions .change-edit{flex:1;}
+.change-card.decided{opacity:.85;}
+.change-card.decided.reject{opacity:.6;}
+.change-decision{margin-left:auto;font-size:12px;font-weight:600;}
+.change-decision.accept,.change-decision.edit{color:var(--ok);}
+.change-decision.reject{color:var(--muted);}
+.change-edit textarea{width:100%;margin-bottom:6px;}
+.change-check{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:12px;color:var(--sub);margin-bottom:6px;}
+.change-check .rule-issues{padding:0;}
+.check-bad{color:var(--danger);}
+.reason-chips{display:flex;gap:6px;flex-wrap:wrap;align-items:center;}
+.change-msg{padding:0 12px 8px;margin:0;}
+.final-cv{padding:12px 14px;margin:16px 0;}
+.final-cv .fact-actions{margin:6px 0;}
+.final-preview{margin-top:6px;font-size:12.5px;}
+.final-preview summary{cursor:pointer;color:var(--sub);font-weight:500;padding:4px 0;}
+.final-preview h5{font-size:12px;text-transform:uppercase;letter-spacing:.04em;margin:10px 0 2px;}
+.final-entry{font-weight:500;margin-top:4px;}
+.final-preview ul{margin:2px 0;padding-left:18px;}
+.final-changed{background:var(--accent-weak);}
+.final-header{font-weight:600;margin:4px 0;}
