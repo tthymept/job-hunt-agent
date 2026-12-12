@@ -82,7 +82,9 @@ Fields:
 - min_duration_weeks: the minimum internship length in weeks (3 months = 13).
 - start_earliest / start_latest: earliest and latest start month, as "YYYY-MM".
   For a fixed period ("June to August 2027") both are the start month.
-- locations: the cities or countries the job is in.
+- locations: the cities or countries the job is in, each written out in full with
+  its country, not abbreviated ("BKK" -> "Bangkok, Thailand", "SG" -> "Singapore",
+  "TH" -> "Thailand"). A code in the job title counts too ("Intern BKK").
 - work_mode: onsite, hybrid, remote, or unknown.
 - work_authorisation: any visa or right-to-work requirement, in the JD's words.
 - quotes: for every field above that you filled except role_title, company_type
@@ -98,7 +100,7 @@ MONTH_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 
 # Bump when the prompt or the checks below change in a way that makes saved
 # readings wrong: every saved reading with an older version is read again.
-PARSER_VERSION = 2
+PARSER_VERSION = 3  # 3: locations written out in full (BKK -> Bangkok, Thailand)
 
 # "a 4-year degree program" is a course length...
 COURSE_LENGTH_RE = re.compile(r"\b\d\s*-?\s*years?\s+(?:degree|program|programme|course|bachelor)", re.I)

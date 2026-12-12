@@ -1023,3 +1023,28 @@ Run 3's facts, for you to judge: 5 for Job Hunt AI (the FastAPI service, the sea
 - **Measure, and compare honestly**, including the cases where the simple thing was enough (plain Python over LangGraph; the old line guess on my own CV).
 
 **Still to do**: add the eval cases and run the comparison (then retire Classic, or write down why not); build step 13 once there are real reviews to learn from.
+
+---
+
+## Fit check fix: places written differently (12 Dec 2026)
+
+**Why**: a real job, "Back-end Internship BKK", was **blocked** on location: "In BKK. You listed Bangkok." The check only passed when one name contained the other, so it didn't know BKK is Bangkok, or that Bangkok is in Thailand.
+
+**What changed**
+- **`cv_tailor/places.py`** (code, no AI) reads each location into a city (a table of common internship cities, with aliases like BKK, SG, KL, HCMC, NYC) and/or a country (any name or code `pycountry` knows, plus UK, Korea, UAE...). Then it compares at the right level:
+
+| Job says | You listed | Now |
+| --- | --- | --- |
+| BKK | Bangkok | pass: same city |
+| Thailand / TH | Bangkok | pass: the job is in Thailand, which includes Bangkok |
+| Chiang Mai | Thailand | pass: you can work anywhere in Thailand |
+| Singapore, or Chiang Mai | Bangkok | blocked, as before |
+
+- Short codes count only in capitals, so the word "in" is never read as India. A place in no table still matches by its words.
+- The card shows readable names: "In Bangkok, Thailand (BKK)."
+- **Work authorisation** uses the same matching: "Right to work in TH" matches Thailand.
+- **The JD reader** now writes places out in full ("BKK" becomes "Bangkok, Thailand"). Its version went to 3, so saved readings are read again once. The code fix works on old readings too.
+
+**Tried for real**: the JD reader read "Back-end Internship BKK" as "Bangkok, Thailand", and the fit check passed (overall: eligible). An old saved reading of "BKK" also passes.
+
+**What I learned**: the same lesson as the course-length fix: the prompt makes the mistake rare, and a code check behind it makes it harmless. Normalising messy names into structure (city, country) is what lets code compare them.

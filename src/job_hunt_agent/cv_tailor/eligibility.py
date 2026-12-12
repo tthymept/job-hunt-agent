@@ -24,6 +24,7 @@ from dataclasses import asdict, dataclass
 from datetime import date
 
 from job_hunt_agent.cv_tailor.jd_parser import JDProfile
+from job_hunt_agent.cv_tailor.places import location_ok, mentions_country, show, words_match
 
 
 @dataclass
@@ -172,11 +173,6 @@ def check_start(jd: JDProfile, me: dict, today: date) -> Check:
     return Check(name, "pass" if overlaps else "block", reason, quote)
 
 
-def same_place(a: str, b: str) -> bool:
-    a, b = a.strip().lower(), b.strip().lower()
-    return bool(a and b) and (a in b or b in a)
-
-
 def check_location(jd: JDProfile, me: dict, today: date) -> Check:
     name, quote = "Location", jd.quote("locations") or jd.quote("work_mode")
     if jd.work_mode == "remote":
@@ -186,8 +182,9 @@ def check_location(jd: JDProfile, me: dict, today: date) -> Check:
     mine = me.get("locations") or []
     if not mine:
         return Check(name, "unknown", "Add the places you can work on the About me tab.", quote)
-    where = ", ".join(jd.locations)
-    if any(same_place(theirs, yours) for theirs in jd.locations for yours in mine):
+    # places.py knows that BKK is Bangkok and that Bangkok is in Thailand
+    where = show(jd.locations) or ", ".join(jd.locations)
+    if location_ok(jd.locations, mine):
         return Check(name, "pass", f"In {where}.", quote)
     return Check(name, "block", f"In {where}. You listed {', '.join(mine)}.", quote)
 
@@ -197,7 +194,7 @@ def check_work_authorisation(jd: JDProfile, me: dict, today: date) -> Check:
     if not jd.work_authorisation:
         return Check(name, "unknown", "Not stated in the job description.")
     mine = me.get("workAuthorisation") or []
-    if any(same_place(country, jd.work_authorisation) for country in mine):
+    if any(words_match(c, jd.work_authorisation) for c in mine) or mentions_country(jd.work_authorisation, mine):
         return Check(name, "pass", f"Asks for: {jd.work_authorisation}", quote)
     # The requirement is free text, so a mismatch is worth checking, not a hard no
     return Check(name, "warn", f"Asks for: {jd.work_authorisation}", quote)

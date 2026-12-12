@@ -121,8 +121,32 @@ def test_location_and_remote():
     assert status(check(jd(locations=["Singapore"], work_mode="remote")), "Location") == "pass"
 
 
+def location(job_places, my_places):
+    return [c for c in check(jd(locations=job_places), me={**ME, "locations": my_places})["checks"]
+            if c["name"] == "Location"][0]
+
+
+def test_abbreviations_and_cities_inside_countries():
+    # "Back-end Internship BKK": BKK is Bangkok
+    bkk = location(["BKK"], ["Bangkok"])
+    assert bkk["status"] == "pass" and bkk["reason"] == "In Bangkok, Thailand (BKK)."
+    # A job somewhere in Thailand includes Bangkok, and "Thailand" covers any Thai city
+    assert location(["Thailand"], ["Bangkok"])["status"] == "pass"
+    assert location(["TH"], ["Bangkok"])["status"] == "pass"
+    assert location(["Chiang Mai"], ["Thailand"])["status"] == "pass"
+    assert location(["SG"], ["Singapore"])["status"] == "pass"
+    # Still blocked: another country, or another city when you listed only Bangkok
+    assert location(["Singapore"], ["Bangkok"])["status"] == "block"
+    assert location(["Chiang Mai"], ["Bangkok"])["status"] == "block"
+    # Short codes count only in capitals: the word "in" isn't India
+    assert location(["in"], ["India"])["status"] == "block"
+    # A place in no table still matches by its words
+    assert location(["Springfield office"], ["Springfield"])["status"] == "pass"
+
+
 def test_work_authorisation_only_warns():
     assert status(check(jd(work_authorisation="Must be eligible to work in Thailand")), "Work authorisation") == "pass"
+    assert status(check(jd(work_authorisation="Right to work in TH required")), "Work authorisation") == "pass"
     result = check(jd(work_authorisation="Singapore citizens or PRs only"))
     assert status(result, "Work authorisation") == "warn" and result["overall"] == "check"
 
