@@ -5,7 +5,7 @@ from job_hunt_agent.cv_tailor.rules import (
     check_bullet,
     check_cv,
     check_header_line,
-    estimate_lines,
+    wrap_lines,
     mentions,
     section_kind,
     skill_items,
@@ -35,9 +35,9 @@ def test_em_and_en_dashes_are_flagged_but_hyphens_are_fine():
 
 def test_lines_wrap_on_whole_words():
     ctx = CheckContext(chars_per_line=10)
-    assert estimate_lines("aaa bbb ccc ddd", ctx) == ["aaa bbb", "ccc ddd"]
+    assert wrap_lines("aaa bbb ccc ddd", ctx) == ["aaa bbb", "ccc ddd"]
     # A word longer than a line still gets a line of its own
-    assert estimate_lines("abcdefghijkl x", ctx) == ["abcdefghijkl", "x"]
+    assert wrap_lines("abcdefghijkl x", ctx) == ["abcdefghijkl", "x"]
 
 
 def test_wrap_matches_the_real_cv_line_break():
@@ -45,7 +45,7 @@ def test_wrap_matches_the_real_cv_line_break():
     # 24-character second line
     bullet = ("Developed incremental ETL pipelines processing 240M+ rolling records, "
               "replacing full-table refreshes with automated daily loading.")
-    assert estimate_lines(bullet, CheckContext())[1] == "automated daily loading."
+    assert wrap_lines(bullet, CheckContext())[1] == "automated daily loading."
     [problem] = check_bullet(bullet)
     assert problem.rule_id == "max_two_lines" and problem.severity == HARD
     assert "24 characters" in problem.message

@@ -22,7 +22,9 @@ Rule ids are stable: step 4 stores them per user in the database.
 """
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+
+from job_hunt_agent.cv_tailor import measure
 
 HARD = "hard"
 SOFT = "soft"
@@ -64,7 +66,7 @@ class CheckContext:
     the rules in default_rules.py, so a user's saved settings drop straight in
     (see context_from_rules)."""
     # A greedy word wrap at 113 characters reproduces every line break in
-    # examples/cv.pdf. It's an estimate until step 12 measures rendered lines.
+    # examples/cv.pdf. The estimate used when the CV's layout isn't known.
     chars_per_line: int = 113
     # A second line shorter than this share of a line is an orphan
     orphan_fraction: float = 0.25
@@ -72,14 +74,20 @@ class CheckContext:
     skill_aliases: dict[str, list[str]] = field(default_factory=lambda: dict(DEFAULT_SKILL_ALIASES))
     # The check ids to run (keys of BULLET_CHECKS and CV_CHECKS). None runs them all.
     active: set[str] | None = None
+    # The CV's layout, read from its PDF (measure.read_layout). When known,
+    # lines are measured in its font and width instead of estimated.
+    layout: dict | None = None
 
     def runs(self, check_id: str) -> bool:
         return self.active is None or check_id in self.active
 
 
+# Rules checked by code outside the text checks: one page is measured from
+# the CV's PDF (measure.py) by the plan's line budget and by Finish review
+CHECKED_ELSEWHERE = {"one_page"}
+
 # Hard rules from the spec that can't be checked from the CV text alone yet
 NOT_CHECKABLE_YET = {
-    "one_page": "needs a rendered PDF (step 12)",
     "own_work_only": "needs the fact bank (step 3)",
     "no_unused_tools": "needs the fact bank (step 3)",
     "explainable_metrics": "needs the fact bank (step 3)",
@@ -122,20 +130,36 @@ def section_kind(title: str | None) -> str:
 # ---------------------------------------------------------------------------
 # ONE BULLET AT A TIME
 # ---------------------------------------------------------------------------
-def estimate_lines(text: str, ctx: CheckContext) -> list[str]:
-    """Wraps the text the way a word processor would: whole words, each line
-    as long as fits."""
-    lines, current = [], ""
-    for word in text.split():
-        candidate = f"{current} {word}" if current else word
-        if current and len(candidate) > ctx.chars_per_line:
-            lines.append(current)
-            current = word
-        else:
-            current = candidate
-    if current:
-        lines.append(current)
-    return lines
+def wrap_lines(text: str, ctx: CheckContext) -> list[str]:
+    """The lines a bullet takes, wrapped the way a word processor would:
+    measured in the CV's own font and width when its layout is known
+    (measure.py), otherwise estimated from its number of characters."""
+    if ctx.layout:
+        return measure.wrap(text, ctx.layout)
+    return measure.guess_wrap(text, ctx.chars_per_line)
+
+
+def last_line_fill(lines: list[str], ctx: CheckContext) -> float:
+    """How full the last line is, 0 to 1."""
+    if not lines:
+        return 0.0
+    if ctx.layout:
+        return measure.fill(lines[-1], ctx.layout)
+    return len(lines[-1]) / ctx.chars_per_line
+
+
+def page_room(ctx: CheckContext) -> int:
+    """Whole lines free at the bottom of the page: how many a plan may add.
+    0 when the layout isn't known (the CV may not get longer at all) or the
+    CV is already over a page."""
+    if not ctx.layout or ctx.layout["pages"] != 1:
+        return 0
+    return max(0, int(ctx.layout["spareLines"]))
+
+
+def with_layout(ctx: CheckContext, layout: dict | None) -> CheckContext:
+    """The same checks, measuring lines with this layout (if there is one)."""
+    return replace(ctx, layout=layout) if layout else ctx
 
 
 def check_no_colons(text: str, ctx: CheckContext) -> list[Violation]:
@@ -154,14 +178,13 @@ def check_no_dashes(text: str, ctx: CheckContext) -> list[Violation]:
 
 
 def check_max_two_lines(text: str, ctx: CheckContext) -> list[Violation]:
-    lines = estimate_lines(text, ctx)
+    lines = wrap_lines(text, ctx)
     if len(lines) > 2:
-        return [Violation("max_two_lines", HARD, f"About {len(lines)} lines (max 2)")]
-    if len(lines) == 2 and len(lines[1]) < ctx.orphan_fraction * ctx.chars_per_line:
-        return [Violation(
-            "max_two_lines", HARD,
-            f"Short second line ({len(lines[1])} characters): tighten to 1 line or fill 2",
-        )]
+        return [Violation("max_two_lines", HARD, f"{'' if ctx.layout else 'About '}{len(lines)} lines (max 2)")]
+    filled = last_line_fill(lines, ctx)
+    if len(lines) == 2 and filled < ctx.orphan_fraction:
+        detail = f"fills {filled:.0%} of the line" if ctx.layout else f"{len(lines[1])} characters"
+        return [Violation("max_two_lines", HARD, f"Short second line ({detail}): tighten to 1 line or fill 2")]
     return []
 
 

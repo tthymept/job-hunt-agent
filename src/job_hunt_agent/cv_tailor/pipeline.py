@@ -23,7 +23,7 @@ import contextlib
 import io
 import os
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Callable
 
 from job_hunt_agent import tailor_agent
@@ -32,14 +32,15 @@ from job_hunt_agent.cv_tailor.eligibility import check_eligibility
 from job_hunt_agent.cv_tailor.embeddings import embed_texts
 from job_hunt_agent.cv_tailor.evidence import check_evidence, fit_score, map_with_agent, requirements_to_map
 from job_hunt_agent.cv_tailor.jd_parser import parse_jd
+from job_hunt_agent.cv_tailor.measure import LayoutError, read_layout
 from job_hunt_agent.cv_tailor.llm import Budget, BudgetExceeded, RateLimited, budget_scope
 from job_hunt_agent.cv_tailor.default_rules import DEFAULT_RULES
 from job_hunt_agent.cv_tailor.planner import (
     MAX_CHANGES, ChangePlan, TextCheck, budget_note, check_change_text, check_plan, draft_plan, is_valid, label,
-    line_growth, locate, make_verdict,
+    line_growth, lines_over, locate, make_verdict,
 )
 from job_hunt_agent.cv_tailor.writer import write_change
-from job_hunt_agent.cv_tailor.rules import CheckContext, rules_for_prompt
+from job_hunt_agent.cv_tailor.rules import CheckContext, page_room, rules_for_prompt
 from job_hunt_agent.cv_tailor.state import TailorState
 from job_hunt_agent.cv_tailor.suggestions import tailored_groups
 
@@ -91,19 +92,40 @@ Node = Callable[[TailorState, RunContext], TailorState]
 # ---------------------------------------------------------------------------
 def read_cv(state: TailorState, ctx: RunContext) -> TailorState:
     """The CV to tailor. The master CV and a job's CV read before are already
-    in the state; a job's CV not read yet is read here, once (extract_agent)."""
+    in the state; a job's CV not read yet is read here, once (extract_agent).
+    Its PDF is then measured (measure.py, all code): from here on, every line
+    count in the run uses the CV's real font, width and room on the page."""
     if state.cv:
-        ctx.note("Your master CV" if state.cv_source == "master"
-                 else f"The CV uploaded for {state.cv_label} (read before)")
-        return state
-    if not state.cv_pdf:
+        note = ("Your master CV" if state.cv_source == "master"
+                else f"The CV uploaded for {state.cv_label} (read before)")
+    elif state.cv_pdf:
+        state.cv = extract_cv_structure(state.cv_pdf)
+        state.cv_is_new = True
+        bullets = sum(len(e.get("bullets") or []) for s in state.cv.get("sections", []) for e in s.get("entries", []))
+        note = f"Read the CV uploaded for {state.cv_label}: {len(state.cv.get('sections', []))} sections, {bullets} lines"
+    else:
         raise ValueError("No CV to tailor")
-    state.cv = extract_cv_structure(state.cv_pdf)
-    state.cv_is_new = True
-    state.cv_pdf = None  # read: the file isn't needed again (or kept in a paused run)
-    bullets = sum(len(e.get("bullets") or []) for s in state.cv.get("sections", []) for e in s.get("entries", []))
-    ctx.note(f"Read the CV uploaded for {state.cv_label}: {len(state.cv.get('sections', []))} sections, {bullets} lines")
+
+    if not state.cv_pdf:
+        note += " · lines estimated (no PDF to measure)"
+    else:
+        try:
+            state.layout = read_layout(state.cv_pdf)
+            ctx.rules = replace(ctx.rules, layout=state.layout)
+            note += " · " + layout_note(state.layout)
+        except LayoutError as e:
+            note += f" · lines estimated: {e}"
+    state.cv_pdf = None  # read and measured: the file isn't needed again (or kept in a paused run)
+    ctx.note(note)
     return state
+
+
+def layout_note(layout: dict) -> str:
+    check = layout["check"]
+    room = (f"room for {int(layout['spareLines'])} more line{'s' if int(layout['spareLines']) != 1 else ''}"
+            if layout["pages"] == 1 else f"already {layout['pages']} pages")
+    return (f"measured from its PDF: {layout['font']} {layout['size']:g} pt, {room}, "
+            f"line breaks match on {check['measuredRight']} of {check['bullets']} bullets")
 
 
 def read_jd(state: TailorState, ctx: RunContext) -> TailorState:
@@ -173,7 +195,7 @@ def plan_once(state: TailorState, ctx: RunContext) -> TailorState:
         plan = draft_plan(*args)
     else:
         first = ChangePlan.model_validate(state.plan_draft)
-        plan = draft_plan(*args, retry_note=budget_note(first, line_growth(state.cv, first, ctx.rules)))
+        plan = draft_plan(*args, retry_note=budget_note(first, lines_over(state.cv, first, ctx.rules)))
         state.replanned = True
     state.plan_draft = plan.model_dump()
     ctx.note(f"{len(plan.changes)} changes drafted"
@@ -182,10 +204,11 @@ def plan_once(state: TailorState, ctx: RunContext) -> TailorState:
 
 
 def needs_replan(state: TailorState, ctx: RunContext) -> bool:
-    """The plan makes the CV longer and the planner hasn't had its second try."""
+    """The plan doesn't fit the page (or makes the CV longer, when the page
+    isn't measured) and the planner hasn't had its second try."""
     if state.replanned or state.plan_draft is None:
         return False
-    return line_growth(state.cv, ChangePlan.model_validate(state.plan_draft), ctx.rules) > 0
+    return lines_over(state.cv, ChangePlan.model_validate(state.plan_draft), ctx.rules) > 0
 
 
 def plan_changes(state: TailorState, ctx: RunContext) -> TailorState:
@@ -256,15 +279,16 @@ def verify_plan(state: TailorState, ctx: RunContext) -> TailorState:
     """Code checks every change (planner.check_plan), then gives the verdict."""
     plan = ChangePlan.model_validate(state.plan_draft)
     cards, keep, dropped = check_plan(plan, state.cv, state.facts, ctx.rules, state.writer_notes)
-    over_by = line_growth(state.cv, plan, ctx.rules)
-    verdict = make_verdict(cards, over_by)
+    growth = line_growth(state.cv, plan, ctx.rules)
+    verdict = make_verdict(cards, growth - page_room(ctx.rules), measured=bool(ctx.rules.layout))
     state.plan = {"verdict": verdict, "changes": cards, "keepAsIs": keep,
-                  "lineDelta": over_by, "dropped": dropped}
+                  "lineDelta": growth, "pageRoom": page_room(ctx.rules), "dropped": dropped}
     confirm = sum(c["status"] == "confirm_first" for c in cards)
     breaking = sum(any(i["severity"] == "hard" for i in c["issues"]) for c in cards)
     ctx.note(("Ready to send" if verdict["status"] == "ready" else f"{verdict['mustFix']} must-fix")
              + f" · {len(cards)} changes · {confirm} confirm first · {breaking} break a hard rule"
-             + f" · {len(dropped)} dropped (bad target) · lines {over_by:+d}")
+             + f" · {len(dropped)} dropped (bad target) · lines {growth:+d}"
+             + (f" (room for {page_room(ctx.rules)})" if ctx.rules.layout else ""))
     return state
 
 

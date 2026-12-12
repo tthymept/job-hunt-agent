@@ -24,7 +24,7 @@ from datetime import datetime, timezone
 from job_hunt_agent.cv_tailor.claims import unsupported_claims
 from job_hunt_agent.cv_tailor.planner import apply_changes, cards_to_changes, from_one_source, locate, total_lines
 from job_hunt_agent.cv_tailor.rules import (
-    HARD, CheckContext, check_bullet, check_cv, check_header_line, estimate_lines, section_kind,
+    HARD, CheckContext, check_bullet, check_cv, check_header_line, section_kind, wrap_lines,
 )
 from job_hunt_agent.cv_tailor.suggestions import issue_payload
 
@@ -44,7 +44,8 @@ def check_text(card: dict, text: str, cv: dict, facts: list[dict], ctx: CheckCon
     A claim counts as backed if the line it replaces, the entry's heading or
     any confirmed fact has it."""
     if card["type"] == "header":
-        return {"issues": [issue_payload(v) for v in check_header_line(text, ctx)], "lines": 1, "unsupported": []}
+        return {"issues": [issue_payload(v) for v in check_header_line(text, ctx)], "lines": 1, "unsupported": [],
+                "measured": bool(ctx.layout)}
     loc = locate(cv, card["target"])
     section = cv["sections"][loc[0]]
     entry = section["entries"][loc[1]]
@@ -52,7 +53,8 @@ def check_text(card: dict, text: str, cv: dict, facts: list[dict], ctx: CheckCon
                        *(fact_text(f) for f in facts)])
     return {
         "issues": [issue_payload(v) for v in check_bullet(text, section_kind(section.get("title")), ctx)],
-        "lines": len(estimate_lines(text, ctx)),
+        "lines": len(wrap_lines(text, ctx)),
+        "measured": bool(ctx.layout),
         "unsupported": unsupported_claims(text, source),
     }
 
@@ -126,7 +128,9 @@ def finish_review(cv: dict, cards: list[dict], ctx: CheckContext) -> dict:
     it (e.g. the same verb opening 3 bullets, which no single card shows).
     Only problems the review brought in decide the verdict: ones already in
     the starting CV are listed, not counted (behaviour spec: don't nitpick a
-    finished CV). Changes left undecided are left out, like rejected ones."""
+    finished CV). Changes left undecided are left out, like rejected ones.
+    When the layout was measured, page is whether it still fits on one page:
+    {pages, spareLines} (negative spareLines: that many lines over)."""
     final = final_cv(cv, cards)["cv"]
     before = {(v.rule_id, v.message) for v in check_cv(cv, ctx) if v.severity == HARD}
     problems = [
@@ -134,10 +138,17 @@ def finish_review(cv: dict, cards: list[dict], ctx: CheckContext) -> dict:
         for v in check_cv(final, ctx) if v.severity == HARD
     ]
     line_delta = total_lines(final, ctx) - total_lines(cv, ctx)
+    page = None
+    if ctx.layout:
+        page = {"pages": ctx.layout["pages"], "spareLines": round(ctx.layout["spareLines"] - line_delta, 2)}
+        fits = page["pages"] == 1 and page["spareLines"] >= 0
+    else:
+        fits = line_delta <= 0
     decidable = [c for c in cards if c["type"] != "budget"]
     return {
-        "status": "ready" if not any(p["new"] for p in problems) and line_delta <= 0 else "check",
+        "status": "ready" if not any(p["new"] for p in problems) and fits else "check",
         "lineDelta": line_delta,
+        "page": page,
         "problems": problems,
         "applied": sum((c.get("decision") or {}).get("action") in ("accept", "edit") for c in decidable),
         "undecided": sum(not c.get("decision") for c in decidable),

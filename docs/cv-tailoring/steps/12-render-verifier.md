@@ -1,6 +1,6 @@
 # Step 12: Render + one-page verifier
 
-**Phase:** Rendering and learning · **Depends on:** step 11 · **Status:** Not started
+**Phase:** Rendering and learning · **Depends on:** step 11 · **Status:** Built (12 Dec 2026) as **option 2, verification only**: lines and page room are measured from the CV's own PDF instead of a rendered template, so there's no WeasyPrint and no PDF download. See the [build log](../BUILD_LOG.md#step-12-measured-lines-and-one-page-check-12-dec-2026).
 
 ## Goal
 

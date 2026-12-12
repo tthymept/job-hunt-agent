@@ -9,7 +9,7 @@ from job_hunt_agent.cv_tailor.default_rules import (
     DEFAULT_RULES, DEFAULTS_BY_KEY, check_params, is_edited, missing_defaults,
 )
 from job_hunt_agent.cv_tailor.rules import (
-    BULLET_CHECKS, CV_CHECKS, NOT_CHECKABLE_YET, CheckContext, check_bullet, context_from_rules, rules_for_prompt,
+    BULLET_CHECKS, CHECKED_ELSEWHERE, CV_CHECKS, NOT_CHECKABLE_YET, CheckContext, check_bullet, context_from_rules, rules_for_prompt,
 )
 
 
@@ -25,7 +25,7 @@ def test_every_check_has_a_default_rule_and_every_hard_rule_is_covered():
     check_fns = {r["check_fn"] for r in DEFAULT_RULES if r["check_fn"]}
     assert check_fns == set(BULLET_CHECKS) | set(CV_CHECKS)
     unchecked_hard = {r["rule_key"] for r in DEFAULT_RULES if r["kind"] == "hard" and not r["check_fn"]}
-    assert unchecked_hard == set(NOT_CHECKABLE_YET)
+    assert unchecked_hard == set(NOT_CHECKABLE_YET) | CHECKED_ELSEWHERE
     assert len(DEFAULTS_BY_KEY) == len(DEFAULT_RULES)  # keys are unique
 
 
@@ -169,7 +169,7 @@ def test_rule_payload_says_how_each_rule_is_checked(monkeypatch):
     fake_db(monkeypatch, all_defaults())
     rules = {r["key"]: r for r in client.get("/api/rules").json()["rules"]}
     assert rules["no_dashes"]["checked"] == "code"
-    assert rules["one_page"]["checked"] == "later"
+    assert rules["one_page"]["checked"] == "code"  # measured from the PDF (step 12)
     assert rules["bullet_shape"]["checked"] is None
     assert rules["lead_finance"]["scope"] == "company_type:finance"
 

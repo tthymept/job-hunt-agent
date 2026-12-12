@@ -34,7 +34,7 @@ from google.genai import types
 from job_hunt_agent.cv_tailor import llm
 from job_hunt_agent.cv_tailor.claims import unsupported_claims
 from job_hunt_agent.cv_tailor.planner import Change, check_change_text, from_one_source, locate
-from job_hunt_agent.cv_tailor.rules import CheckContext, check_bullet, check_header_line, estimate_lines, section_kind
+from job_hunt_agent.cv_tailor.rules import CheckContext, check_bullet, check_header_line, last_line_fill, section_kind, wrap_lines
 from job_hunt_agent.cv_tailor.suggestions import issue_payload
 
 MAX_ROUNDS = 4
@@ -48,7 +48,7 @@ TOOLS = types.Tool(function_declarations=[
     ),
     types.FunctionDeclaration(
         name="count_lines",
-        description="Estimates how many lines the text takes on the CV and how full its last line is.",
+        description="Counts how many lines the text takes on the CV and how full its last line is.",
         parameters=types.Schema(type="OBJECT", properties={"text": types.Schema(type="STRING")}, required=["text"]),
     ),
     types.FunctionDeclaration(
@@ -88,13 +88,12 @@ class WriterTools:
         return {"problems": [issue_payload(v)["message"] for v in found]}
 
     def count_lines(self, text: str) -> dict:
-        lines = estimate_lines(text, self.ctx)
-        last = len(lines[-1]) if lines else 0
+        lines = wrap_lines(text, self.ctx)
+        filled = last_line_fill(lines, self.ctx)
         return {
             "lines": len(lines),
-            "characters_per_line": self.ctx.chars_per_line,
-            "last_line_characters": last,
-            "short_last_line": len(lines) == 2 and last < self.ctx.orphan_fraction * self.ctx.chars_per_line,
+            "last_line_full": f"{filled:.0%}",
+            "short_last_line": len(lines) == 2 and filled < self.ctx.orphan_fraction,
         }
 
     def verify_numbers(self, text: str) -> dict:

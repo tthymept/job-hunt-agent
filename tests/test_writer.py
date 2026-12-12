@@ -42,8 +42,7 @@ def test_check_rules_reports_hard_rules_only():
 def test_count_lines_spots_a_short_last_line():
     t = tools_for()
     # 22 words fit on the first line, leaving "word word word" (14 characters) alone on the second
-    assert t.count_lines("word " * 25) == {"lines": 2, "characters_per_line": 113, "last_line_characters": 14,
-                                           "short_last_line": True}
+    assert t.count_lines("word " * 25) == {"lines": 2, "last_line_full": "12%", "short_last_line": True}
     assert t.count_lines(GOOD)["lines"] == 1
 
 

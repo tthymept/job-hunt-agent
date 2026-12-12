@@ -365,13 +365,16 @@ def test_read_cv_uses_the_cv_it_has_or_reads_the_file_once(monkeypatch):
     ctx.trace = [{"node": "read_cv"}]
     ctx._entry = ctx.trace[0]
     state = pipeline.read_cv(make_state(cv=JOB_CV), ctx)
-    assert state.cv_is_new is False and ctx.trace[0]["note"] == "Your master CV"
+    assert state.cv_is_new is False and ctx.trace[0]["note"] == "Your master CV · lines estimated (no PDF to measure)"
 
     read = []
     monkeypatch.setattr(pipeline, "extract_cv_structure", lambda pdf: read.append(pdf) or JOB_CV)
     state = pipeline.read_cv(make_state(cv={}, cv_source="job", cv_label="Agoda · AI Engineer", cv_pdf=b"%PDF"), ctx)
-    assert read == [b"%PDF"] and state.cv == JOB_CV and state.cv_is_new
-    assert ctx.trace[0]["note"] == "Read the CV uploaded for Agoda · AI Engineer: 1 sections, 1 lines"
+    assert read == [b"%PDF"] and state.cv == JOB_CV and state.cv_is_new and state.cv_pdf is None
+    # A file that can't be measured still gets tailored, with lines estimated
+    assert ctx.trace[0]["note"] == ("Read the CV uploaded for Agoda · AI Engineer: 1 sections, 1 lines · "
+                                    "lines estimated: the PDF couldn't be read (PDFSyntaxError)")
+    assert state.layout is None and ctx.rules.layout is None
 
     with pytest.raises(ValueError):
         pipeline.read_cv(make_state(cv={}), ctx)
@@ -423,11 +426,23 @@ def test_a_job_cv_not_read_yet_is_downloaded_then_saved(monkeypatch):
     assert saved_on["tracking_id"] == 7
 
 
-def test_a_job_cv_read_before_is_not_downloaded_again(monkeypatch):
+def test_a_job_cv_read_before_is_not_read_again_only_measured(monkeypatch):
     db = fake_db(monkeypatch, upload_path="1/tailored/job.pdf", upload_structure=JOB_CV)
     seen = run_from_upload(monkeypatch, db)
-    assert db.downloads == [] and seen["cv"] == JOB_CV
+    # The file comes along to be measured, but what was read from it is reused
+    assert db.downloads == ["1/tailored/job.pdf"] and seen["cv"] == JOB_CV and seen["pdf"] == b"%PDF job cv"
     assert not any("upload_cv_structure" in u for t, u in db.updates)
+
+
+def test_a_cv_file_that_cant_be_loaded_only_means_estimated_lines(monkeypatch):
+    def broken(path):
+        raise RuntimeError("storage down")
+
+    monkeypatch.setattr(api.supabase.storage, "from_", lambda name: SimpleNamespace(download=broken))
+    assert api.cv_file("1/cv.pdf") is None and api.cv_file("1/cv.docx") is None and api.cv_file(None) is None
+    # ...unless the CV still has to be read from it
+    with pytest.raises(RuntimeError):
+        api.cv_file("1/cv.pdf", required=True)
 
 
 def test_a_new_cv_upload_or_delete_forgets_what_was_read(monkeypatch):

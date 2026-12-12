@@ -94,7 +94,7 @@ src/job_hunt_agent/cv_tailor/
 ├── evidence.py       # step 7  evidence mapper agent
 ├── planner.py        # step 8  change plan
 ├── writer.py         # step 10 writer agent
-├── render.py         # step 12 HTML template → PDF, line and page measuring
+├── measure.py        # step 12 lines and page room measured from the CV's own PDF (font_widths.json)
 ├── learning.py       # step 13 feedback → rule proposals, few-shot retrieval
 └── profile_builder.py# step 14 GitHub agent
 evals/
@@ -168,8 +168,8 @@ Migration numbers are set when each step is built. The rule: a **table** for lis
 | 8b | Start from any job's CV (see the [build log](BUILD_LOG.md#step-8b-start-from-any-jobs-cv-11-dec-2026)) | Choosing the input, reading a file once | Built: run migration 014 |
 | 9 | [Human review + feedback capture](steps/09-human-review.md) | Human in the loop, capturing signal | Built: run migration 015 |
 | 10 | [Writer with tools](steps/10-writer-agent.md) | Self-correction with tools vs an LLM critic | Built |
-| 11 | [Port to LangGraph](steps/11-langgraph-port.md) | What a framework buys you: graph, interrupts, checkpoints | Built: run migration 016 to try it |
-| 12 | [Render + one-page verifier](steps/12-render-verifier.md) | Measuring instead of estimating | Not started |
+| 11 | [Port to LangGraph](steps/11-langgraph-port.md) | What a framework buys you: graph, interrupts, checkpoints | Built: plain stays the default (migration 016 only for LangGraph) |
+| 12 | [Render + one-page verifier](steps/12-render-verifier.md) | Measuring instead of estimating | Built (option 2: check only, no PDF download) |
 | 13 | [Learning: rule proposals + few-shot](steps/13-learning.md) | Memory instead of fine-tuning | Not started |
 | 14 | [GitHub profile builder agent](steps/14-profile-builder.md) | Open-ended exploration agent, ask-the-user tool | Not started |
 | 15 | [Cutover + results write-up](steps/15-cutover-writeup.md) | Honest reporting | Not started |

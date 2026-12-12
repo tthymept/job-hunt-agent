@@ -34,7 +34,8 @@ from job_hunt_agent.cv_tailor.claims import unsupported_claims
 from job_hunt_agent.cv_tailor.default_rules import COMPANY_TYPES
 from job_hunt_agent.cv_tailor.eligibility import parse_day
 from job_hunt_agent.cv_tailor.rules import (
-    CheckContext, bullet_name, check_bullet, check_header_line, estimate_lines, numbers, section_kind, walk_bullets,
+    CheckContext, bullet_name, check_bullet, check_header_line, numbers, page_room, section_kind, walk_bullets,
+    wrap_lines,
 )
 from job_hunt_agent.cv_tailor.suggestions import issue_payload
 
@@ -97,10 +98,11 @@ def label(cv: dict, loc: tuple[int, ...]) -> str:
 
 
 def total_lines(cv: dict, ctx: CheckContext) -> int:
-    """The CV's estimated length in lines, counting every bullet. The header
-    line isn't counted: a CV always has one (even when it was read before
-    header lines were extracted), so a new header replaces it, never adds."""
-    return sum(len(estimate_lines(text, ctx)) for _, _, _, text in walk_bullets(cv))
+    """The CV's length in lines, counting every bullet (measured when the
+    layout is known). The header line isn't counted: a CV always has one (even
+    when it was read before header lines were extracted), so a new header
+    replaces it, never adds."""
+    return sum(len(wrap_lines(text, ctx)) for _, _, _, text in walk_bullets(cv))
 
 
 def cv_for_prompt(cv: dict, ctx: CheckContext) -> str:
@@ -111,7 +113,7 @@ def cv_for_prompt(cv: dict, ctx: CheckContext) -> str:
             about = " | ".join(p for p in (entry.get("heading"), entry.get("subheading"), entry.get("dates")) if p)
             lines.append(f"  [{si}.{ei}] {about}")
             for bi, text in enumerate(entry.get("bullets") or []):
-                lines.append(f"    [{si}.{ei}.{bi}] ({len(estimate_lines(text, ctx))} lines) {text}")
+                lines.append(f"    [{si}.{ei}.{bi}] ({len(wrap_lines(text, ctx))} lines) {text}")
     return "\n".join(lines)
 
 
@@ -130,7 +132,7 @@ REQUIREMENTS AND THE EVIDENCE FOR EACH (from the candidate's confirmed facts):
 THE CANDIDATE'S CONFIRMED FACTS (the only claims you may add):
 {facts}
 
-THE CV (ids in brackets, estimated lines per bullet). It is {lines} lines long and must not get longer:
+THE CV (ids in brackets, lines per bullet). It is {lines} lines long and {room}:
 {cv}
 
 THE CANDIDATE'S RULES (follow every one):
@@ -157,8 +159,9 @@ How to plan:
 - Keep each result with the work it belongs to: never put one fact's numbers in a
   bullet about different work. A bullet goes under the entry of its own project: if
   that project isn't on the CV, don't add the bullet somewhere else.
-- Line budget: the CV must not get longer. Adding or lengthening a bullet means
-  cutting or shortening another, usually in the least relevant project.
+- Line budget: the CV must fit on one page ({room}). Adding or lengthening a
+  bullet beyond that means cutting or shortening another, usually in the least
+  relevant project.
 - At most {max_changes} changes. If the CV already fits the job, propose few or none:
   don't nitpick a finished CV.
 - keep_as_is: what you deliberately leave alone (an id and a short reason).
@@ -202,6 +205,7 @@ def draft_plan(cv: dict, jd_profile, evidence: list[dict], facts: list[dict], ru
         evidence=evidence_lines(evidence or []),
         facts=fact_lines(facts),
         lines=total_lines(cv, ctx),
+        room=room_text(ctx),
         cv=cv_for_prompt(cv, ctx),
         rules="\n".join(f"- {r}" for r in rule_texts),
         max_changes=MAX_CHANGES,
@@ -212,11 +216,19 @@ def draft_plan(cv: dict, jd_profile, evidence: list[dict], facts: list[dict], ru
     return plan
 
 
+def room_text(ctx: CheckContext) -> str:
+    """The line budget in words, for the planner."""
+    room = page_room(ctx)
+    if room:
+        return f"the page has room for {room} more line{'s' if room != 1 else ''}, no more"
+    return "must not get longer"
+
+
 def budget_note(plan: ChangePlan, over_by: int) -> str:
-    return (f"YOUR LAST PLAN MADE THE CV {over_by} LINE{'S' if over_by != 1 else ''} LONGER:\n"
+    return (f"YOUR LAST PLAN MADE THE CV {over_by} LINE{'S' if over_by != 1 else ''} LONGER THAN THE PAGE ALLOWS:\n"
             f"{json.dumps(plan.model_dump()['changes'], ensure_ascii=False)}\n"
-            "Return a new plan that keeps the CV the same length or shorter: cut or shorten "
-            "a less relevant bullet for every line you add.")
+            "Return a new plan that fits: cut or shorten a less relevant bullet for every "
+            "line you add beyond the room left.")
 
 
 # ---------------------------------------------------------------------------
@@ -283,6 +295,12 @@ def line_growth(cv: dict, plan: ChangePlan, ctx: CheckContext) -> int:
     """How many lines the plan's valid changes add (negative when it shortens the CV)."""
     valid = [c for c in plan.changes[:MAX_CHANGES] if is_valid(cv, c) is None]
     return total_lines(apply_changes(cv, valid), ctx) - total_lines(cv, ctx)
+
+
+def lines_over(cv: dict, plan: ChangePlan, ctx: CheckContext) -> int:
+    """How many lines the plan adds beyond the room left on the page (just
+    the lines it adds, when the room isn't measured)."""
+    return line_growth(cv, plan, ctx) - page_room(ctx)
 
 
 # ---------------------------------------------------------------------------
@@ -412,15 +430,17 @@ def cards_to_changes(cards: list[dict]) -> list[Change]:
             for c in cards if c["type"] != "budget"]
 
 
-def make_verdict(cards: list[dict], over_by: int) -> dict:
+def make_verdict(cards: list[dict], over_by: int, measured: bool = False) -> dict:
     """Behaviour spec §2.7: "ready to send" plus 0-3 optional items, or the
     must-fix items. A plan still too long becomes a must-fix of its own."""
     if over_by > 0:
+        lines = f"{over_by} line{'s' if over_by != 1 else ''}"
         cards.insert(0, {
             "id": "budget", "type": "budget", "priority": "must_fix", "target": None, "where": "Whole CV",
             "original": None, "newText": None, "order": None, "orderIds": None,
-            "reason": f"These changes make the CV about {over_by} line{'s' if over_by != 1 else ''} longer. "
-                      "Cut or shorten a less relevant bullet so it stays on one page.",
+            "reason": (f"These changes need {lines} more than the page has room for. " if measured
+                       else f"These changes make the CV about {lines} longer. ")
+                      + "Cut or shorten a less relevant bullet so it stays on one page.",
             "facts": [], "issues": [], "unsupported": [], "warnings": [], "status": "ok",
         })
     must = sum(c["priority"] == "must_fix" for c in cards)

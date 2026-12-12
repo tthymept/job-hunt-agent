@@ -1,6 +1,6 @@
 # Step 11: Port to LangGraph
 
-**Phase:** The pipeline · **Depends on:** step 10 · **Status:** Built (12 Dec 2026). Default engine still `plain` until you choose. See the [build log](../BUILD_LOG.md#step-11-port-to-langgraph-12-dec-2026) for what changed from this plan.
+**Phase:** The pipeline · **Depends on:** step 10 · **Status:** Built (12 Dec 2026). Chose **plain** as the default; LangGraph stays behind `PIPELINE_ENGINE` until step 15. See the [build log](../BUILD_LOG.md#step-11-port-to-langgraph-12-dec-2026) for what changed from this plan.
 
 ## Goal
 

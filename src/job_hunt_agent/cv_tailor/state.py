@@ -17,7 +17,7 @@ class TailorState(BaseModel):
     cv: dict                                # the CV to tailor (sections -> entries -> bullets)
     cv_source: str = "master"               # "master" (My CV) or "job" (a tracked job's uploaded CV)
     cv_label: str = ""                      # which job, e.g. "Agoda · AI Engineer Intern"
-    cv_pdf: bytes | None = None             # that job's CV file, when it hasn't been read yet
+    cv_pdf: bytes | None = None             # the CV's PDF: read if the CV hasn't been, and measured
     jd_text: str
     job_title: str = ""
     employer: str = ""
@@ -28,6 +28,7 @@ class TailorState(BaseModel):
 
     # Filled in by the steps
     cv_is_new: bool = False                 # read_cv: read from cv_pdf in this run, so it should be saved
+    layout: dict | None = None              # read_cv: the CV's measured layout (measure.py), if its PDF could be read
     jd_profile: JDProfile | None = None     # read_jd (or a saved reading passed in)
     jd_profile_is_new: bool = False         # read in this run, so it should be saved
     eligibility: dict | None = None         # check_fit

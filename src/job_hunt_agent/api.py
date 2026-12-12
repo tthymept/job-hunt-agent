@@ -38,7 +38,7 @@ from job_hunt_agent.cv_tailor.pipeline import PIPELINE as TAILOR_PIPELINE, PIPEL
 from job_hunt_agent.cv_tailor.review import TEXT_TYPES, decide, event_row, final_cv, finish_review, review_progress
 from job_hunt_agent.cv_tailor.review import check_text as check_change
 from job_hunt_agent.cv_tailor.state import TailorState
-from job_hunt_agent.cv_tailor.rules import NOT_CHECKABLE_YET, CheckContext, check_bullet, context_from_rules
+from job_hunt_agent.cv_tailor.rules import CHECKED_ELSEWHERE, NOT_CHECKABLE_YET, CheckContext, check_bullet, context_from_rules, with_layout
 from job_hunt_agent.cv_tailor.suggestions import issue_payload, tailored_groups
 import psycopg2
 import pycountry
@@ -1655,7 +1655,7 @@ def rule_context(uid: int) -> CheckContext:
 
 
 def rule_payload(rule: dict) -> dict:
-    if rule.get("check_fn"):
+    if rule.get("check_fn") or rule.get("rule_key") in CHECKED_ELSEWHERE:
         checked = "code"
     elif rule.get("rule_key") in NOT_CHECKABLE_YET:
         checked = "later"
@@ -1977,6 +1977,26 @@ def load_run_facts(uid: int) -> list[dict]:
     } for r in rows]
 
 
+def cv_file(path: str | None, required: bool = False) -> bytes | None:
+    """The CV's PDF from storage, for the run to read and measure. Not there,
+    or not a PDF: None, and the run estimates lines instead (unless the CV
+    still has to be read from it)."""
+    if not path or not path.lower().endswith(".pdf"):
+        return None
+    try:
+        return supabase.storage.from_(RESUME_BUCKET).download(path)
+    except Exception as e:
+        if required:
+            raise
+        print(f"Could not load the CV's PDF to measure it: {e}")
+        return None
+
+
+def run_rule_context(uid: int, run: dict) -> CheckContext:
+    """The user's checks, measuring lines with the layout the run measured."""
+    return with_layout(rule_context(uid), (run.get("result") or {}).get("layout"))
+
+
 def execute_run(uid: int, tracking_id: int, run: dict) -> None:
     """Runs the pipeline for one tracked job (waiting for any other run to
     finish first) and saves its progress as it goes. Called in the background,
@@ -1989,18 +2009,19 @@ def run_and_save(uid: int, tracking_id: int, run: dict) -> None:
     try:
         row = load_run_row(uid, tracking_id)
         description, title, employer = job_text(row)
-        user_rows = supabase.table("users").select("cv_structure, eligibility_profile").eq("user_id", uid).execute().data
+        user_rows = (supabase.table("users").select("cv_structure, eligibility_profile, resume_path")
+                     .eq("user_id", uid).execute().data)
         user = user_rows[0] if user_rows else {}
         from_job = run.get("startFrom") == "job"
         if from_job:
             # A job's uploaded CV (this job's or another's). Read before: use
-            # that. Not yet: hand the file to the read_cv step
+            # that. Not yet: the read_cv step reads the file. Either way it's measured
             source_id = run["sourceTrackingId"]
             source = row if source_id == tracking_id else load_run_row(uid, source_id)
             cv = source.get("upload_cv_structure") or {}
-            cv_pdf = None if cv else supabase.storage.from_(RESUME_BUCKET).download(source["my_upload_path"])
+            cv_pdf = cv_file(source["my_upload_path"], required=not cv)
         else:
-            cv, cv_pdf = user.get("cv_structure") or {}, None
+            cv, cv_pdf = user.get("cv_structure") or {}, cv_file(user.get("resume_path"))
         state = TailorState(
             run_id=run["runId"], tracking_id=tracking_id, cv=cv,
             cv_source="job" if from_job else "master", cv_label=run.get("sourceLabel") or "", cv_pdf=cv_pdf,
@@ -2044,6 +2065,8 @@ def run_and_save(uid: int, tracking_id: int, run: dict) -> None:
             result={"suggestions": state.suggestions, "eligibility": state.eligibility,
                     "evidence": state.evidence, "fit": state.fit, "plan": state.plan,
                     "cvSource": state.cv_source,
+                    # The CV's measured layout, so review and Finish review measure the same way
+                    "layout": state.layout,
                     # The CV the plan's ids refer to, for review and the final CV (step 9)
                     "cv": state.cv,
                     "companyType": state.jd_profile.company_type if state.jd_profile else None},
@@ -2174,7 +2197,7 @@ def decide_change(tracking_id: int, change_id: str, body: DecisionBody):
     else:
         try:
             decision = decide(card, body.action, body.finalText, body.reasonTag,
-                              run["result"]["cv"], load_run_facts(uid), rule_context(uid))
+                              run["result"]["cv"], load_run_facts(uid), run_rule_context(uid, run))
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e))
         card["decision"] = decision
@@ -2197,7 +2220,7 @@ def check_change_text(tracking_id: int, change_id: str, body: CheckChangeBody):
     run, card = reviewable(uid, tracking_id, body.runId, change_id)
     if card["type"] not in TEXT_TYPES:
         raise HTTPException(status_code=400, detail="Only a change with text can be edited.")
-    return check_change(card, body.text.strip(), run["result"]["cv"], load_run_facts(uid), rule_context(uid))
+    return check_change(card, body.text.strip(), run["result"]["cv"], load_run_facts(uid), run_rule_context(uid, run))
 
 
 class FinishBody(BaseModel):
@@ -2219,7 +2242,7 @@ def finish_tailor_review(tracking_id: int, body: FinishBody):
     if run.get("finalCheck"):
         raise HTTPException(status_code=409, detail="You've already finished reviewing this run.")
     cards = result["plan"]["changes"]
-    rules = rule_context(uid)
+    rules = run_rule_context(uid, run)
     check, resumed = None, False
     if run.get("engine") == "langgraph":
         from job_hunt_agent.cv_tailor.graph import finish_with_graph

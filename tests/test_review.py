@@ -81,7 +81,7 @@ def test_checking_an_edit_while_typing():
     assert "no_dashes" in [i["ruleId"] for i in result["issues"]]
     assert result["lines"] == 1
     header = check_text(card(type="header", target=None), "AI Engineering | Summer 2027 (May - Jul)", CV, FACTS, CTX)
-    assert header == {"issues": [], "lines": 1, "unsupported": []}
+    assert header == {"issues": [], "lines": 1, "unsupported": [], "measured": False}
 
 
 # ---------------------------------------------------------------------------
@@ -116,7 +116,8 @@ def test_finishing_checks_the_final_cv_as_a_whole():
     assert check["lineDelta"] <= 0
 
     # Nothing accepted: the starting CV, which passes
-    assert finish_review(CV, [card()], CTX) == {"status": "ready", "lineDelta": 0, "problems": [], "applied": 0, "undecided": 1}
+    assert finish_review(CV, [card()], CTX) == {"status": "ready", "lineDelta": 0, "page": None, "problems": [], "applied": 0,
+                                                "undecided": 1}
 
     # A problem already in the CV you started from is listed but doesn't count
     dashed = copy.deepcopy(cv)

@@ -847,4 +847,75 @@ Also seen, not this step's job: the planner again put a text-to-SQL bullet under
 - `tests/test_graph.py` (new, 12 tests); `test_pipeline.py`, `test_review.py`, `test_evals.py` updated (306 tests)
 - `docs/cv-tailoring/graph.md` (new), `README.md` (`PIPELINE_ENGINE`), `pyproject.toml` / `uv.lock` (`langgraph`)
 
-**Next**: choose the engine (try **Run again** + **Finish review** in the browser on each, if you like), then Step 12: render the final CV and check it really fits on one page.
+**Decision (12 Dec 2026)**: plain stays the default. Same results, no start-up cost, and review only happens at the end, so the pause adds nothing yet. LangGraph stays behind the switch until step 15.
+
+**Next**: Step 12: render the final CV and check it really fits on one page.
+
+---
+
+## Step 12: Measured lines and one-page check (12 Dec 2026)
+
+**Status**: built and tested, tried on real Gemini (no database). No migration. It works on the next **Run again**, as long as the CV you start from is a PDF (your master CV, or a job's uploaded CV). A Word file still works, with lines estimated as before.
+
+**Chosen**: option 2 from the plan, **check only**. The app measures lines and the page from your real CV, but doesn't make a PDF for you to send. You keep editing your own Word file, as you do now.
+
+**What we built**
+- **Measuring** (`cv_tailor/measure.py`, all code, no AI):
+  - **Letter widths.** Calibri can't go in a public repo or on Render, but **Carlito** can: a free font (SIL Open Font License) with exactly Calibri's letter widths. The same goes for Arimo (Arial), Tinos (Times New Roman) and Caladea (Cambria). `font_widths.json` (13 KB) holds only their widths; the script that builds it is in `measure.py`.
+  - **Wrapping** in points, word by word, and after a hyphen inside a word ("fault-" / "tolerant"), the way Word does.
+  - **Reading your PDF** (`pdfminer.six`): the font and size of the body text, where bullet text starts, the line spacing and the room left at the bottom of the page. The width a bullet can use comes from **where your PDF's own bullets wrap**: each wrapped line fits in it, and wouldn't have with the next word too. Then every bullet in the PDF is wrapped again with the widths, to check the measurement against the real page.
+- **One switch point** (`rules.wrap_lines`): every line count in the app goes through it. When the CV's layout is known, it measures; otherwise it falls back to the old 113-character guess. So the writer's `count_lines` tool, the live check while you edit, the planner's line budget, the "short second line" rule and Finish review all became measured without changing each of them.
+- **"Reading your CV"** now also measures the PDF, and says so: "measured from its PDF: Calibri 10 pt, room for 1 more line, line breaks match on 19 of 19 bullets". When it can't (Word file, unknown font, a scan), it says why and the run carries on with estimates.
+- **The line budget uses the page.** Before, a plan could never make the CV longer. Now it may use the whole lines free at the bottom of the page, and no more. The planner is told "the page has room for 1 more line, no more", and the Length card says "These changes need 2 lines more than the page has room for."
+- **Finish review checks the page**: "Fits on one page, with room for 1 more line", or "About 2 lines over one page: cut or shorten something before sending".
+- The edit box says "2 lines" instead of "About 2 lines" when measured. The short-second-line badge says "fills 15% of the line" instead of a character count.
+- The **one-page rule** shows as "checked by code" on the Rules tab (it said "checked in a later step").
+- The run saves the layout with its result, so review and Finish review measure the same way as the run.
+
+**Tried for real** (the `examples/` CV and its PDF, the sample JD, your spec's 13 facts; plain engine)
+
+| Step | AI calls | Note |
+| --- | --- | --- |
+| Reading your CV | 0 | measured from its PDF: Calibri 10 pt, room for 1 more line, line breaks match on 19 of 19 bullets |
+| Reading the job description | 1 | bi_analytics, 4 requirements |
+| Checking eligibility | 0 | eligible |
+| Matching your facts | 7 | 3 strong, 1 partial, 0 gaps · 92% |
+| Planning changes | 1 | 6 changes (no second try needed: its +1 line fits the room on the page) |
+| Polishing the wording | 5 | 1 draft failed a check · 1 needs your edit |
+| Checking the plan | 0 | lines +1 (room for 1) · no Length card |
+
+- **The widths are exact.** Carlito's widths match all 1,980 regular Calibri characters in your PDF.
+- **The width a bullet can use** came out as 474.5 pt (even margins of about 42.6 pt). Only 5 of your bullets wrap, so the PDF's own line breaks narrow it to between 468 and 479 pt. A line within about one character of the edge could still go either way.
+- **Room at the bottom**: 1.9 lines, assuming the bottom margin matches the side margins.
+- **Finish review** (accepting the 4 usable changes): "Fits on one page, with room for 1 more line". It also caught something no card shows: the planner's rewrite made **"Developed" open 3 bullets**.
+- Cost: reading the PDF takes about 1 s and 14 MB, and the reader loads only when a CV is measured.
+
+**How wrong was the old guess?** Honestly, on your CV: **never**. It got 19 of 19 PDF bullets right, and 18 of 18 AI-written texts (planner drafts, every version the writer tried, your facts). That's because 113 characters was tuned on this exact CV in step 1. The measurement matters when the CV is different: **on the same 18 texts in Arial 10 pt, the 113 guess gets the line count wrong on 4 (22%)**. Arial would need about 104. The measurement adapts to each CV's font and margins by itself; the guess would need re-tuning by hand for every one.
+
+**What I learned**
+- **Measure, don't estimate, and check the measurement against the real thing.** Wrapping the PDF's own bullets again is a free test of the whole method on every run.
+- **An estimate tuned on one example looks perfect on that example.** The honest test of the guess was a different font, not the CV it was tuned on.
+- **Use what the real file already tells you.** The width wasn't guessed from margins alone: where the PDF's own lines break pins it down. With few wrapped lines, the range stays wide.
+- **One switch point beats many fixes.** Every line count went through one function, so measuring everywhere was one change.
+- **Metric-compatible fonts** let you measure a font you can't ship.
+- **The final check earns its keep on real output**: "Developed" opening 3 bullets is invisible card by card.
+
+**Changed from the plan**
+- **No template, no WeasyPrint, no PDF download** (option 2). The measurement comes from your own PDF instead of a rendered template, so it's exact for the file you actually send, and needs no system libraries on Windows or Render.
+- **No separate `verify_render` node.** The page is checked where it matters: the planner's line budget during the run, and Finish review after you decide.
+- **Bold text** is measured as regular. The AI's text has no formatting; if you bold words in Word, the line gets a little longer.
+- **Evals** still estimate: cases have no PDFs yet. The one-page pass rate across cases waits for your cases.
+- Also seen, not this step's job: the planner marked all 5 changes must-fix again, and the writer couldn't fix one short second line (15% full) in 4 tries.
+
+**Files changed**
+- `src/job_hunt_agent/cv_tailor/measure.py`, `font_widths.json` (new)
+- `src/job_hunt_agent/cv_tailor/rules.py`: `wrap_lines` (replaces `estimate_lines`), `last_line_fill`, `page_room`, `with_layout`, `CheckContext.layout`, the one-page rule checked by code
+- `src/job_hunt_agent/cv_tailor/planner.py`: measured lines in the prompt, the page room in the budget (`lines_over`, `room_text`), the Length card; `writer.py`: `count_lines` reports how full the last line is
+- `src/job_hunt_agent/cv_tailor/pipeline.py`: `read_cv` measures the PDF; the budget uses the page room; `state.py`: `layout`
+- `src/job_hunt_agent/cv_tailor/review.py`: the page fit in Finish review, "measured" in the live check
+- `src/job_hunt_agent/api.py`: runs get the CV's PDF (`cv_file`), the layout saved with the result, review measures with it
+- `front-end/src/v2/Plan.jsx`: page fit in the final check, measured line counts in the edit box
+- `tests/test_measure.py` (new, 11 tests, including a PDF built in the test); `test_pipeline.py`, `test_review.py`, `test_rules.py`, `test_writer.py`, `test_user_rules.py` updated (318 tests)
+- `pyproject.toml` / `uv.lock`: `pdfminer.six`, and `fonttools` (dev only)
+
+**Next**: Step 13, learning: rule proposals from your review decisions, and accepted bullets reused as examples.

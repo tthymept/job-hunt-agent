@@ -65,7 +65,7 @@ function EditBox({ change: c, check, onSave, onCancel, busy }) {
         <div className="change-check">
           {c.type !== 'header' && (
             <span className={result.lines > 2 ? 'check-bad' : ''}>
-              About {result.lines} line{result.lines === 1 ? '' : 's'}
+              {result.measured ? '' : 'About '}{result.lines} line{result.lines === 1 ? '' : 's'}
             </span>
           )}
           {result.unsupported.length > 0 && (
@@ -225,10 +225,22 @@ function cvText(final) {
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`
 
-function lengthText(delta) {
-  if (delta < 0) return `About ${plural(-delta, 'line')} shorter than the CV you started from`
-  if (delta === 0) return 'About the same length as the CV you started from'
-  return `About ${plural(delta, 'line')} longer than the CV you started from: cut something so it stays on one page`
+function lengthText(delta, measured) {
+  const about = measured ? '' : 'About '
+  if (delta < 0) return `${about}${plural(-delta, 'line')} shorter than the CV you started from`
+  if (delta === 0) return `${measured ? 'The' : 'About the'} same length as the CV you started from`
+  return `${about}${plural(delta, 'line')} longer than the CV you started from`
+}
+
+// Whether the final CV still fits on one page, measured from the CV's PDF:
+// [fits, text]. page is {pages, spareLines}; negative spareLines is lines over.
+function pageText(page) {
+  if (page.pages > 1) return [false, `The CV you started from is already ${page.pages} pages`]
+  if (page.spareLines < 0) {
+    return [false, `About ${plural(Math.ceil(-page.spareLines), 'line')} over one page: cut or shorten something before sending`]
+  }
+  const room = Math.floor(page.spareLines)
+  return [true, room > 0 ? `Fits on one page, with room for ${plural(room, 'more line')}` : 'Fits on one page, just']
 }
 
 // What Finish review found when it checked the final CV as a whole. Only
@@ -237,12 +249,16 @@ function lengthText(delta) {
 function FinalCheck({ check }) {
   const fresh = check.problems.filter(p => p.new)
   const before = check.problems.filter(p => !p.new)
-  const issues = fresh.length + (check.lineDelta > 0 ? 1 : 0)
+  // Measured: the page decides. Not measured: the CV may not get longer
+  const [fits, fitText] = check.page ? pageText(check.page) : [check.lineDelta <= 0, null]
+  const issues = fresh.length + (fits ? 0 : 1)
   return (
     <div className={`final-check ${check.status}`}>
       <b>{check.status === 'ready' ? '✓ Final check passed' : `⚠ Final check: ${plural(issues, 'thing')} to look at`}</b>
       <ul>
-        <li>{check.lineDelta > 0 ? '⚠' : '✓'} {lengthText(check.lineDelta)}</li>
+        {fitText && <li>{fits ? '✓' : '⚠'} {fitText}</li>}
+        <li>{check.page || check.lineDelta <= 0 ? '✓' : '⚠'} {lengthText(check.lineDelta, Boolean(check.page))}
+          {!check.page && <span className="fit-note"> · estimated: the CV's PDF couldn't be measured</span>}</li>
         {fresh.length === 0
           ? <li>✓ Your changes don't break any rule, including rules that compare lines with each other</li>
           : fresh.map((p, i) => <li key={i}>⚠ {p.message} <span className="fit-note">{p.where}</span></li>)}
