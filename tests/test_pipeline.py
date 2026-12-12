@@ -439,3 +439,53 @@ def test_a_new_cv_upload_or_delete_forgets_what_was_read(monkeypatch):
     assert client.post("/api/tracker/3/upload?kind=cover_letter", files=files).status_code == 200
     cleared = [u for t, u in db.updates if "upload_cv_structure" in u]
     assert len(cleared) == 2 and all(u["upload_cv_structure"] is None for u in cleared)
+
+
+# ---------------------------------------------------------------------------
+# the LangGraph engine through the API (cv_tailor/graph.py)
+# ---------------------------------------------------------------------------
+def test_a_run_remembers_its_engine(monkeypatch):
+    fake_db(monkeypatch)
+    monkeypatch.setattr(api, "execute_run", lambda *a: None)
+    monkeypatch.setattr(api, "PIPELINE_ENGINE", "langgraph")
+    assert client.post("/api/tracker/3/tailor-run", json={}).json()["run"]["engine"] == "langgraph"
+
+
+def langgraph_run(monkeypatch, plan):
+    db = fake_db(monkeypatch)
+    saved = []
+    from job_hunt_agent.cv_tailor.graph import RowSaver
+    monkeypatch.setattr(api, "checkpoint_saver", lambda uid, tid: RowSaver(lambda: None, saved.append))
+    monkeypatch.setattr(api, "run_rules", lambda uid: (CheckContext(), []))
+    monkeypatch.setattr(pipeline, "parse_jd", lambda *a: jd())
+
+    def make_plan(state, ctx):
+        state.plan = plan
+
+    nodes = [pipeline.read_jd, step("verify_plan", make_plan)]
+    monkeypatch.setattr(api, "TAILOR_PIPELINE", nodes)
+    run = {"runId": "r9", "status": "queued", "tailorAnyway": False, "engine": "langgraph",
+           "startedAt": NOW.isoformat(), "nodes": initial_trace(nodes)}
+    api.execute_run(1, 3, run)
+    return [u["tailor_run"] for t, u in db.updates if "tailor_run" in u][-1], saved
+
+
+def test_a_langgraph_run_keeps_its_paused_graph_until_review_is_finished(monkeypatch):
+    final, saved = langgraph_run(monkeypatch, {"changes": [{"id": "c1", "type": "cut"}], "verdict": {}})
+    assert final["status"] == "done" and [n["status"] for n in final["nodes"]] == ["done", "done"]
+    # Saved where it paused, waiting for the review
+    assert saved[-1]["threadId"] == "r9" and saved[-1]["writes"][0]["channel"] == "__interrupt__"
+
+
+def test_a_langgraph_run_with_nothing_to_review_keeps_nothing(monkeypatch):
+    final, saved = langgraph_run(monkeypatch, None)
+    assert final["status"] == "done" and saved[-1] is None
+
+
+def test_the_plain_engine_never_loads_langgraph():
+    # Loading LangGraph takes ~6 s and ~55 MB: the server only pays that for a LangGraph run
+    import subprocess
+    import sys
+    code = "import sys; import job_hunt_agent.api; print('langgraph' in sys.modules)"
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=api.__file__.rsplit("src", 1)[0] + "src")
+    assert out.stdout.strip().endswith("False"), out.stderr[-500:]

@@ -34,8 +34,8 @@ from job_hunt_agent.cv_tailor.jd_parser import PARSER_VERSION as JD_PARSER_VERSI
 from job_hunt_agent.cv_tailor.jd_parser import JDProfile, description_hash, parse_jd
 from job_hunt_agent.cv_tailor.jd_parser import tidy as tidy_jd_profile
 from job_hunt_agent.cv_tailor.jd_parser import model_name as jd_model_name
-from job_hunt_agent.cv_tailor.pipeline import PIPELINE as TAILOR_PIPELINE, RunContext, initial_trace, run_pipeline
-from job_hunt_agent.cv_tailor.review import TEXT_TYPES, decide, event_row, final_cv, review_progress
+from job_hunt_agent.cv_tailor.pipeline import PIPELINE as TAILOR_PIPELINE, PIPELINE_ENGINE, RunContext, initial_trace, run_pipeline
+from job_hunt_agent.cv_tailor.review import TEXT_TYPES, decide, event_row, final_cv, finish_review, review_progress
 from job_hunt_agent.cv_tailor.review import check_text as check_change
 from job_hunt_agent.cv_tailor.state import TailorState
 from job_hunt_agent.cv_tailor.rules import NOT_CHECKABLE_YET, CheckContext, check_bullet, context_from_rules
@@ -1896,7 +1896,9 @@ def job_fit(tracking_id: int, request: Request):
 # ---------- Tailoring runs ----------
 # The tailoring pipeline (cv_tailor/pipeline.py) runs in the background. Its
 # progress and result are saved in user_job_tracking.tailor_run, which the
-# drawer polls. Only the latest run of each job is kept.
+# drawer polls. Only the latest run of each job is kept. On the LangGraph
+# engine (cv_tailor/graph.py), the graph paused for review is kept in
+# user_job_tracking.tailor_checkpoint until the user finishes reviewing.
 
 # A run still "running" after this long was cut off (e.g. the server restarted)
 RUN_STALE_MINUTES = 10
@@ -1919,6 +1921,23 @@ def load_run_row(uid: int, tracking_id: int) -> dict:
 
 def save_run(uid: int, tracking_id: int, run: dict) -> None:
     supabase.table("user_job_tracking").update({"tailor_run": run}).eq("tracking_id", tracking_id).eq("user_id", uid).execute()
+
+
+def checkpoint_saver(uid: int, tracking_id: int):
+    """Where the LangGraph engine keeps a job's paused run: its own column, so
+    the drawer's polling of tailor_run doesn't download it every 2 seconds.
+    (LangGraph is imported only when a run uses it: loading it takes ~6 s and
+    ~55 MB, which the plain engine shouldn't pay on a 512 MB server.)"""
+    from job_hunt_agent.cv_tailor.graph import RowSaver
+    def load() -> dict | None:
+        rows = (supabase.table("user_job_tracking").select("tailor_checkpoint")
+                .eq("tracking_id", tracking_id).eq("user_id", uid).execute().data)
+        return rows[0].get("tailor_checkpoint") if rows else None
+
+    def save(row: dict | None) -> None:
+        supabase.table("user_job_tracking").update({"tailor_checkpoint": row}).eq(
+            "tracking_id", tracking_id).eq("user_id", uid).execute()
+    return RowSaver(load, save)
 
 
 def run_view(run: dict | None, now: datetime) -> dict | None:
@@ -1997,7 +2016,14 @@ def run_and_save(uid: int, tracking_id: int, run: dict) -> None:
 
         rules, rule_rows = run_rules(uid)
         ctx = RunContext(rules=rules, rule_rows=rule_rows, on_progress=progress)
-        state = run_pipeline(state, TAILOR_PIPELINE, ctx)
+        if run.get("engine") == "langgraph":
+            from job_hunt_agent.cv_tailor.graph import run_graph
+            saver = checkpoint_saver(uid, tracking_id)
+            state, paused = run_graph(state, TAILOR_PIPELINE, ctx, saver)
+            if not paused:
+                saver.write(None)  # ended (e.g. blocked): nothing to resume
+        else:
+            state = run_pipeline(state, TAILOR_PIPELINE, ctx)
         if state.jd_profile_is_new:
             save_jd_profile(uid, tracking_id, description, state.jd_profile)
         if state.cv_is_new:
@@ -2072,6 +2098,7 @@ def start_tailor_run(tracking_id: int, body: StartRunBody, background_tasks: Bac
         "startFrom": body.startFrom,
         "sourceTrackingId": source_id,
         "sourceLabel": source_label,
+        "engine": PIPELINE_ENGINE,
         "startedAt": now.isoformat(),
         "finishedAt": None,
         "currentNode": None,
@@ -2121,6 +2148,8 @@ def reviewable(uid: int, tracking_id: int, run_id: str, change_id: str) -> tuple
     result = run.get("result") or {}
     if not result.get("plan") or result.get("cv") is None:
         raise HTTPException(status_code=400, detail="This run has no changes to review.")
+    if run.get("finalCheck"):
+        raise HTTPException(status_code=409, detail="You've finished reviewing this run. Run again to change it.")
     card = next((c for c in result["plan"]["changes"] if c["id"] == change_id), None)
     if card is None:
         raise HTTPException(status_code=404, detail="Change not found.")
@@ -2169,6 +2198,47 @@ def check_change_text(tracking_id: int, change_id: str, body: CheckChangeBody):
     if card["type"] not in TEXT_TYPES:
         raise HTTPException(status_code=400, detail="Only a change with text can be edited.")
     return check_change(card, body.text.strip(), run["result"]["cv"], load_run_facts(uid), rule_context(uid))
+
+
+class FinishBody(BaseModel):
+    runId: str
+
+
+@app.post("/api/tracker/{tracking_id}/tailor-run/finish")
+def finish_tailor_review(tracking_id: int, body: FinishBody):
+    """Ends the review: decisions are locked and the final CV is checked as a
+    whole (review.finish_review). On the LangGraph engine this resumes the
+    graph paused for review, with the decisions as the value it resumes with."""
+    uid = get_current_user_id()
+    run = load_run_row(uid, tracking_id).get("tailor_run")
+    if not run or run.get("runId") != body.runId:
+        raise HTTPException(status_code=409, detail="This run has been replaced by a newer one. Reload to see it.")
+    result = run.get("result") or {}
+    if not result.get("plan") or result.get("cv") is None:
+        raise HTTPException(status_code=400, detail="This run has no changes to review.")
+    if run.get("finalCheck"):
+        raise HTTPException(status_code=409, detail="You've already finished reviewing this run.")
+    cards = result["plan"]["changes"]
+    rules = rule_context(uid)
+    check, resumed = None, False
+    if run.get("engine") == "langgraph":
+        from job_hunt_agent.cv_tailor.graph import finish_with_graph
+        saver = checkpoint_saver(uid, tracking_id)
+        decisions = {c["id"]: c["decision"] for c in cards if c.get("decision")}
+        try:
+            check = finish_with_graph(run["runId"], decisions, RunContext(rules=rules), saver)
+        except Exception as e:
+            print(f"Could not resume run {run['runId']}: {e}")
+        resumed = check is not None
+        if resumed:
+            saver.write(None)
+    if check is None:
+        # The plain engine, or a paused graph that was lost: the same check in plain code
+        check = finish_review(result["cv"], cards, rules)
+    now = datetime.now(timezone.utc)
+    run["finalCheck"] = {**check, "resumedGraph": resumed, "at": now.isoformat()}
+    save_run(uid, tracking_id, run)
+    return {"run": with_review(run_view(run, now))}
 
 
 # ---------- Search interests ----------

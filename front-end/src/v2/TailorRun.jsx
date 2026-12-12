@@ -139,6 +139,7 @@ function HowItWasMade({ run }) {
       {total && (
         <p className="fit-note">
           Total: {total.llmCalls} AI calls, {(total.tokensIn + total.tokensOut).toLocaleString()} tokens.
+          {' '}Run by {run.engine === 'langgraph' ? 'LangGraph (a graph that pauses for your review)' : 'plain Python (steps in order)'}.
         </p>
       )}
     </details>

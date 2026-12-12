@@ -233,3 +233,53 @@ def test_current_pipeline_puts_rewrites_back_into_the_cv(tmp_path):
     assert scores["changed"] == 2 and scores["unplaced_rewrites"] == 0
     # Every rewrite sits where its original was
     assert {c["original"] for c in details["changes"]} == set(MASTER["sections"][1]["entries"][0]["bullets"])
+
+
+def test_both_engines_score_the_same_on_replay(tmp_path):
+    # Step 11's check: record pipeline v4 once, then replay the same answers into
+    # the LangGraph engine. Every call must come from the recording, and the scores match.
+    def answer(contents):
+        if "eligibility check" in contents:  # the JD parser
+            return json.dumps({
+                "role_title": "Data Intern", "company_type": "bi_analytics", "requirements": [],
+                "years_of_study": [], "relative_years": [], "graduation_from": None, "graduation_to": None,
+                "min_duration_weeks": None, "start_earliest": None, "start_latest": None,
+                "locations": [], "work_mode": "unknown", "work_authorisation": None, "quotes": [],
+            })
+        if "proposing a short, prioritised change list" in contents:  # the planner
+            return json.dumps({"changes": [{
+                "type": "rewrite", "target": "1.0.0", "new_text": "Built 3 Python pipelines for 10 power plants",
+                "order": None, "reason": "closer to the JD", "priority": "optional", "fact_ids": [],
+            }], "keep_as_is": []})
+        raise AssertionError("unexpected prompt")
+
+    case = Case("acme", "Data engineer", MASTER, MASTER)
+    plain, _ = run_case("pipeline_v4_tools", case, CachedClient(SimpleNamespace(models=FakeModels(answer)), cache_dir=tmp_path))
+    graph, _ = run_case("pipeline_v4_langgraph", case, CachedClient(None, mode="replay", cache_dir=tmp_path))
+    assert "error" not in plain and "error" not in graph
+    assert plain["api_calls"] == 2 and graph["api_calls"] == 0 and graph["cached_calls"] == 2
+    timing = ("api_calls", "cached_calls", "api_seconds", "wall_seconds")
+    assert {k: v for k, v in plain.items() if k not in timing} == {k: v for k, v in graph.items() if k not in timing}
+    assert plain["changed"] == 1
+
+
+def test_a_tool_call_turn_is_replayed_with_its_thought_signature(tmp_path):
+    # Gemini refuses a tool call sent back in the next turn without the
+    # signature it came with, so the cache keeps the model's whole turn
+    from google.genai import types
+
+    turn = types.Content(role="model", parts=[types.Part(
+        function_call=types.FunctionCall(name="search_facts", args={"query": "SQL"}), thought_signature=b"sig-123")])
+
+    class ToolModels(FakeModels):
+        def generate_content(self, model, contents, config=None):
+            self.calls += 1
+            return SimpleNamespace(
+                text=None, function_calls=[turn.parts[0].function_call], candidates=[SimpleNamespace(content=turn)],
+                usage_metadata=SimpleNamespace(prompt_token_count=10, candidates_token_count=2))
+
+    CachedClient(SimpleNamespace(models=ToolModels()), cache_dir=tmp_path).models.generate_content(model="m", contents="p")
+    replayed = CachedClient(None, mode="replay", cache_dir=tmp_path).models.generate_content(model="m", contents="p")
+    part = replayed.candidates[0].content.parts[0]
+    assert part.thought_signature == b"sig-123" and part.function_call.args == {"query": "SQL"}
+    assert replayed.function_calls[0].name == "search_facts"

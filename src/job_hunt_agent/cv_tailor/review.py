@@ -14,13 +14,18 @@ All code, no LLM:
                  "check before using" change until its claims are backed
     final_cv     the CV the run started from, with every accepted or edited
                  change made
+    finish_review  what "Finish review" does: checks the final CV as a whole
+                 (its length, rules that compare lines with each other), which
+                 no single change card can
 """
 
 from datetime import datetime, timezone
 
 from job_hunt_agent.cv_tailor.claims import unsupported_claims
-from job_hunt_agent.cv_tailor.planner import apply_changes, cards_to_changes, from_one_source, locate
-from job_hunt_agent.cv_tailor.rules import CheckContext, check_bullet, check_header_line, estimate_lines, section_kind
+from job_hunt_agent.cv_tailor.planner import apply_changes, cards_to_changes, from_one_source, locate, total_lines
+from job_hunt_agent.cv_tailor.rules import (
+    HARD, CheckContext, check_bullet, check_cv, check_header_line, estimate_lines, section_kind,
+)
 from job_hunt_agent.cv_tailor.suggestions import issue_payload
 
 ACTIONS = ("accept", "edit", "reject")
@@ -113,6 +118,30 @@ def final_cv(cv: dict, cards: list[dict]) -> dict:
     result = apply_changes(cv, cards_to_changes(kept))
     changed = [c["newText"] for c in kept if c["type"] in ("rewrite", "add", "skills") and c.get("newText")]
     return {"cv": result, "changed": changed, "header": result.get("header_line")}
+
+
+def finish_review(cv: dict, cards: list[dict], ctx: CheckContext) -> dict:
+    """The final check when the user finishes reviewing: the final CV's length
+    against the CV the run started from, and every hard rule broken anywhere in
+    it (e.g. the same verb opening 3 bullets, which no single card shows).
+    Only problems the review brought in decide the verdict: ones already in
+    the starting CV are listed, not counted (behaviour spec: don't nitpick a
+    finished CV). Changes left undecided are left out, like rejected ones."""
+    final = final_cv(cv, cards)["cv"]
+    before = {(v.rule_id, v.message) for v in check_cv(cv, ctx) if v.severity == HARD}
+    problems = [
+        {"rule": v.rule_id, "message": v.message, "where": v.where, "new": (v.rule_id, v.message) not in before}
+        for v in check_cv(final, ctx) if v.severity == HARD
+    ]
+    line_delta = total_lines(final, ctx) - total_lines(cv, ctx)
+    decidable = [c for c in cards if c["type"] != "budget"]
+    return {
+        "status": "ready" if not any(p["new"] for p in problems) and line_delta <= 0 else "check",
+        "lineDelta": line_delta,
+        "problems": problems,
+        "applied": sum((c.get("decision") or {}).get("action") in ("accept", "edit") for c in decidable),
+        "undecided": sum(not c.get("decision") for c in decidable),
+    }
 
 
 def review_progress(cards: list[dict]) -> dict:

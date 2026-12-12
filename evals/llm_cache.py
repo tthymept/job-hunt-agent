@@ -88,21 +88,29 @@ class CachedModels:
             response = self.real.generate_content(model=model, contents=contents, config=config)
             usage = response.usage_metadata
             calls = getattr(response, "function_calls", None) or []
+            content = response.candidates[0].content if getattr(response, "candidates", None) else None
             return {
                 # A tool-calling turn has no text, only function calls
                 "text": None if calls else response.text,
                 "function_calls": [{"name": c.name, "args": dict(c.args or {})} for c in calls],
+                # The model's turn exactly as sent, for an agent to send back. Gemini
+                # rejects a tool call sent back without its thought signature.
+                "content": content.model_dump(mode="json", exclude_none=True) if content else None,
                 "tokens_in": getattr(usage, "prompt_token_count", 0) or 0,
                 "tokens_out": getattr(usage, "candidates_token_count", 0) or 0,
             }
 
         record = self._get(cache_key("generate", model, contents, config), call)
         calls = [types.FunctionCall(name=c["name"], args=c["args"]) for c in record.get("function_calls") or []]
-        parts = [types.Part(function_call=c) for c in calls] or [types.Part(text=record["text"] or "")]
+        if record.get("content"):
+            content = types.Content.model_validate(record["content"])
+        else:  # recorded before the whole turn was kept
+            parts = [types.Part(function_call=c) for c in calls] or [types.Part(text=record["text"] or "")]
+            content = types.Content(role="model", parts=parts)
         return SimpleNamespace(
             text=record["text"],
             function_calls=calls or None,
-            candidates=[SimpleNamespace(content=types.Content(role="model", parts=parts))],
+            candidates=[SimpleNamespace(content=content)],
             usage_metadata=SimpleNamespace(
                 prompt_token_count=record["tokens_in"], candidates_token_count=record["tokens_out"]
             ),

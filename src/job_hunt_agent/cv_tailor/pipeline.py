@@ -13,12 +13,15 @@ blocks (unless the user chose "Tailor anyway"), the budget running out,
 Gemini's rate limit not clearing after retries, or an error. The runner never talks to the database: the caller passes
 `on_progress` to save the trace as it changes (api.py) or ignores it (evals).
 
-Step 11 rebuilds this with LangGraph. Writing it by hand first shows what such
-a framework actually does: hold state, run nodes, decide what's next, record it.
+Step 11 rebuilds this with LangGraph (graph.py), behind PIPELINE_ENGINE. Both
+engines run each step through run_step, so they record the same trace and end
+in the same state. Writing it by hand first shows what such a framework
+actually does: hold state, run nodes, decide what's next, record it.
 """
 
 import contextlib
 import io
+import os
 import time
 from dataclasses import dataclass, field
 from typing import Callable
@@ -47,6 +50,11 @@ from job_hunt_agent.cv_tailor.suggestions import tailored_groups
 # not a normal run.
 MAX_LLM_CALLS = 60
 MAX_TOKENS = 150_000
+
+# Which engine runs the pipeline: "plain" (run_pipeline below) or "langgraph"
+# (graph.py). Both give the same result; a run remembers the one it started on.
+ENGINES = ("plain", "langgraph")
+PIPELINE_ENGINE = os.environ.get("PIPELINE_ENGINE", "plain")
 
 
 @dataclass
@@ -92,6 +100,7 @@ def read_cv(state: TailorState, ctx: RunContext) -> TailorState:
         raise ValueError("No CV to tailor")
     state.cv = extract_cv_structure(state.cv_pdf)
     state.cv_is_new = True
+    state.cv_pdf = None  # read: the file isn't needed again (or kept in a paused run)
     bullets = sum(len(e.get("bullets") or []) for s in state.cv.get("sections", []) for e in s.get("entries", []))
     ctx.note(f"Read the CV uploaded for {state.cv_label}: {len(state.cv.get('sections', []))} sections, {bullets} lines")
     return state
@@ -140,6 +149,10 @@ def map_evidence(state: TailorState, ctx: RunContext) -> TailorState:
             state.new_fact_embeddings[fact["id"]] = vector
 
     state.evidence, tool_log = map_with_agent(requirements, state.facts)
+    # Searched: no later step needs the embeddings (768 numbers per fact), and
+    # they made most of a paused run's saved state (graph.py)
+    for fact in state.facts:
+        fact.pop("embedding", None)
     for entry in tool_log:
         ctx.log_tool(entry)
     state.fit = fit_score(state.evidence)
@@ -149,20 +162,38 @@ def map_evidence(state: TailorState, ctx: RunContext) -> TailorState:
     return state
 
 
-def plan_changes(state: TailorState, ctx: RunContext) -> TailorState:
-    """The planner (planner.py): one call for a short change list. If the plan
-    would make the CV longer, it's asked once more with the numbers."""
+def plan_once(state: TailorState, ctx: RunContext) -> TailorState:
+    """One planner call (planner.py) for a short change list. When there's a
+    plan already, it's the second try: the planner is told how many lines too
+    long the first one was."""
     rows = ctx.rule_rows or [{**r, "active": True} for r in DEFAULT_RULES]
     rule_texts = rules_for_prompt(rows, state.jd_profile.company_type)
     args = (state.cv, state.jd_profile, state.evidence, state.facts, rule_texts, ctx.rules, state.me)
-    plan = draft_plan(*args)
-    over_by = line_growth(state.cv, plan, ctx.rules)
-    if over_by > 0:
-        plan = draft_plan(*args, retry_note=budget_note(plan, over_by))
+    if state.plan_draft is None:
+        plan = draft_plan(*args)
+    else:
+        first = ChangePlan.model_validate(state.plan_draft)
+        plan = draft_plan(*args, retry_note=budget_note(first, line_growth(state.cv, first, ctx.rules)))
         state.replanned = True
     state.plan_draft = plan.model_dump()
     ctx.note(f"{len(plan.changes)} changes drafted"
              + (" (asked again: the first plan made the CV longer)" if state.replanned else ""))
+    return state
+
+
+def needs_replan(state: TailorState, ctx: RunContext) -> bool:
+    """The plan makes the CV longer and the planner hasn't had its second try."""
+    if state.replanned or state.plan_draft is None:
+        return False
+    return line_growth(state.cv, ChangePlan.model_validate(state.plan_draft), ctx.rules) > 0
+
+
+def plan_changes(state: TailorState, ctx: RunContext) -> TailorState:
+    """The planner, asked once more if its plan would make the CV longer. (The
+    LangGraph engine runs plan_once and draws the second try as an edge.)"""
+    state = plan_once(state, ctx)
+    if needs_replan(state, ctx):
+        state = plan_once(state, ctx)
     return state
 
 
@@ -290,42 +321,50 @@ def initial_trace(nodes: list[Node]) -> list[dict]:
     return [{"node": n.__name__, "label": LABELS.get(n.__name__, n.__name__), "status": "pending"} for n in nodes]
 
 
+def run_step(node: Node, state: TailorState, ctx: RunContext, entry: dict) -> TailorState:
+    """Runs one step and records it in its trace entry: status, time, AI calls,
+    tokens. Never raises: an error ends the run with stopped_reason
+    "error: ...". A step run twice (the planner's second try, in the LangGraph
+    engine) adds to the same entry."""
+    used = ctx.budget.used
+    entry["status"] = "running"
+    ctx._entry = entry
+    ctx.report(entry["node"])
+    calls, tokens_in, tokens_out = used.calls, used.tokens_in, used.tokens_out
+    started = time.monotonic()
+    try:
+        with budget_scope(ctx.budget):
+            state = node(state, ctx)
+        entry["status"] = "done"
+    except BudgetExceeded as e:
+        state.stopped_reason = f"budget: {e}"
+        entry["status"] = "stopped"
+        entry["note"] = f"Stopped: {e}"
+    except RateLimited:
+        # Still limited after every retry: most likely the daily limit
+        state.stopped_reason = "rate_limited"
+        entry["status"] = "stopped"
+        entry["note"] = "Stopped: Gemini's rate limit didn't clear after several retries"
+    except Exception as e:
+        state.stopped_reason = f"error: {type(e).__name__}: {e}"
+        entry["status"] = "failed"
+        entry["note"] = f"{type(e).__name__}: {e}"[:300]
+    entry["seconds"] = round(entry.get("seconds", 0) + time.monotonic() - started, 2)
+    entry["llmCalls"] = entry.get("llmCalls", 0) + used.calls - calls
+    entry["tokensIn"] = entry.get("tokensIn", 0) + used.tokens_in - tokens_in
+    entry["tokensOut"] = entry.get("tokensOut", 0) + used.tokens_out - tokens_out
+    ctx._entry = None
+    ctx.report(None)
+    return state
+
+
 def run_pipeline(state: TailorState, nodes: list[Node], ctx: RunContext) -> TailorState:
     """Runs the nodes in order, recording each in ctx.trace, until they're all
-    done or one sets state.stopped_reason. Never raises: an error in a step
-    ends the run with stopped_reason "error: ..."."""
+    done or one sets state.stopped_reason. Never raises."""
     ctx.trace = initial_trace(nodes)
-    used = ctx.budget.used
-    with budget_scope(ctx.budget):
-        for entry, node in zip(ctx.trace, nodes):
-            if state.stopped_reason:
-                entry["status"] = "skipped"
-                continue
-            entry["status"] = "running"
-            ctx._entry = entry
-            ctx.report(node.__name__)
-            calls, tokens_in, tokens_out = used.calls, used.tokens_in, used.tokens_out
-            started = time.monotonic()
-            try:
-                state = node(state, ctx)
-                entry["status"] = "done"
-            except BudgetExceeded as e:
-                state.stopped_reason = f"budget: {e}"
-                entry["status"] = "stopped"
-                entry["note"] = f"Stopped: {e}"
-            except RateLimited:
-                # Still limited after every retry: most likely the daily limit
-                state.stopped_reason = "rate_limited"
-                entry["status"] = "stopped"
-                entry["note"] = "Stopped: Gemini's rate limit didn't clear after several retries"
-            except Exception as e:
-                state.stopped_reason = f"error: {type(e).__name__}: {e}"
-                entry["status"] = "failed"
-                entry["note"] = f"{type(e).__name__}: {e}"[:300]
-            entry["seconds"] = round(time.monotonic() - started, 2)
-            entry["llmCalls"] = used.calls - calls
-            entry["tokensIn"] = used.tokens_in - tokens_in
-            entry["tokensOut"] = used.tokens_out - tokens_out
-            ctx._entry = None
-            ctx.report(None)
+    for entry, node in zip(ctx.trace, nodes):
+        if state.stopped_reason:
+            entry["status"] = "skipped"
+            continue
+        state = run_step(node, state, ctx, entry)
     return state

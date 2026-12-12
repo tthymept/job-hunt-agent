@@ -42,6 +42,10 @@ class TailorState(BaseModel):
     plan: dict | None = None                # verify_plan: verdict, change cards, keep as is
     tailored: dict | None = None            # write_suggestions: the tailor agent's output
     suggestions: list[dict] | None = None   # check_rules: what the drawer shows
+    # LangGraph engine only (graph.py): the user's decisions, {change id: decision},
+    # handed in when they finish reviewing, and the final check that follows
+    review_decisions: dict[str, dict] = {}
+    final_check: dict | None = None
 
     # Set by a step to end the run early: "blocked", "budget: ...", or "error: ..."
     stopped_reason: str | None = None

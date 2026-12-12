@@ -754,3 +754,97 @@ Saved JD readings now carry a **parser version**. Bumping it (now 2) makes every
 - The writer's tools check hard rules only; style rules stay as amber badges for you.
 
 **Next**: Step 11, port the pipeline to LangGraph and compare it with the hand-built runner. (Before that: the interactive explainer of the pipeline you asked for.)
+
+---
+
+## Step 11: Port to LangGraph (12 Dec 2026)
+
+**Status**: built and tested, tried on real Gemini (no database). The default engine is still **plain**: you choose which to keep. To try LangGraph in the app: run `migrations/016_tailor_checkpoint.sql`, add `PIPELINE_ENGINE=langgraph` to `.env` (and to Render's settings), restart, then **Run again** on a job. Runs started before the switch keep the engine they started on.
+
+**What we built**
+- **The graph** (`cv_tailor/graph.py`): the same 7 steps as LangGraph nodes, in a `StateGraph` over the same `TailorState`.
+  - Each node still runs through `run_step`, now shared by both engines (it used to be the inside of `run_pipeline`). So the trace, the budget and "an error ends the run, never crashes it" are the same code on both.
+  - **Edges**: after each step, a small route function decides where to go: the end if the run stopped (blocked, budget, error), otherwise the next step.
+  - **The planner's second try is an edge**, `plan_changes → plan_changes`, taken at most once when the plan makes the CV longer. The plain engine uses the same two functions (`plan_once`, `needs_replan`) inside one step.
+  - **State vs. context**: the rules, the budget and the progress callback go in LangGraph's *run context*. Every node can read it, but it's never saved. The state is what gets saved.
+- **Pause for review** (an *interrupt*): after "Checking the plan", the `human_review` node calls `interrupt()`. The graph saves where it is and stops. The run shows as done and you review exactly as before. **Finish review** (a new button) resumes the graph with your decisions (`Command(resume=decisions)`): `human_review` runs again from the top, and this time `interrupt()` hands back the decisions. Then `finish_review` checks the final CV.
+- **Finish review**, on both engines (`review.finish_review`): locks your decisions and checks the final CV as a whole. That means its length against the CV you started from, plus every hard rule anywhere in the CV, including rules no single card can check (the same verb opening 3 bullets). Only problems your changes caused decide the verdict. Problems already in your CV sit in a collapsed list. On the plain engine the same function is called directly.
+- **The saver** (`RowSaver`, ~75 lines): LangGraph's checkpointer interface, written for this app. It keeps only the latest checkpoint (plus "paused here, waiting for the user") as one JSON value, in a new column, `user_job_tracking.tailor_checkpoint`. The column is separate so the drawer's polling every 2 seconds doesn't download it. It's cleared when you finish the review, or when a run ends with nothing to review.
+  - `durability="exit"`: LangGraph saves only when the graph stops (paused or done), not after every step. That's 2 database writes per run instead of about 9. A run cut off midway is started again anyway, so only the pause needs saving.
+- **Engine switch**: `PIPELINE_ENGINE=plain|langgraph`. Each run remembers its engine, so Finish review resumes it the right way. "How this was made" says which engine ran it.
+- **The drawing**: [graph.md](graph.md), drawn by LangGraph from the code.
+- **Evals**: `pipeline_v4_langgraph`.
+
+**Same result on both engines**
+
+| Check | Result |
+| --- | --- |
+| Tests with a fake AI | Same final state and trace on the full 7 steps (including the planner's second try), a blocked job, an error and the budget running out |
+| Eval replay (fake Gemini) | v4 recorded on the plain engine, then replayed into LangGraph: 0 new calls, identical scores |
+| **Real Gemini** (the `examples/` CV, the sample JD, 13 facts from your spec) | LangGraph live: 16 AI calls, 19.5 s, paused for review. The same answers replayed into the plain engine gave an **identical final state and trace**. Resumed from a fresh saver (as after a server restart) with 3 decisions: the final check matched the plain code's exactly |
+
+The real run on LangGraph:
+
+| Step | AI calls | Tokens | Note |
+| --- | --- | --- | --- |
+| Reading the job description | 1 | 898 | bi_analytics, 4 requirements |
+| Checking eligibility | 0 | 0 | eligible |
+| Matching your facts | 5 | 3,419 | 3 strong, 1 partial, 0 gaps · 92% · 4 tool calls |
+| Planning changes | 2 | 7,953 | 5 changes (asked again: the first plan made the CV longer) |
+| Polishing the wording | 8 | 10,950 | 2 drafts failed a check · 1 fixed · 1 needs your edit |
+| Checking the plan | 0 | 0 | 4 must-fix · 2 check before using · 1 dropped (bad target) |
+
+**What the real run found**
+
+| Found | Fix |
+| --- | --- |
+| The evidence agent failed: *"Function call is missing a thought_signature"*, but only through the eval cache. The cache saved each tool call's name and arguments and rebuilt the reply from them. Gemini now refuses a tool call sent back without the hidden signature it came with. It would have broken every agent eval as soon as you add your cases. | The cache keeps the model's whole turn and replays it exactly (old cache files still work). Test added. The app itself was fine: it sends Gemini's real reply back. |
+| The paused run was **258 KB**, mostly fact embeddings (768 numbers per fact, stored twice) | "Matching your facts" drops the embeddings once it has searched them, since nothing later uses them. Now **~21 KB** for a normal run. The first run after you confirm or edit facts is ~140 KB, because of that run's new embeddings (also saved on your facts) |
+| The final check listed 17 problems, all of them already in the CV the run started from | Only problems your changes caused count. The rest go under "N problems already in the CV you started from" |
+| Importing LangGraph takes **~6 s and ~55 MB** (mostly `langchain_core`). The API used 97 MB at start instead of 72 MB, on every start, even on the plain engine | LangGraph is imported only when a run uses it. A test checks that the plain engine never loads it |
+
+Also seen, not this step's job: the planner again put a text-to-SQL bullet under the Quickathon project, and gave an EGCO bullet work from the Analyst Agent project. The code checks caught both ("check before using"). The prompt rule alone keeps failing; the code check is what holds.
+
+**Plain vs. LangGraph, honestly**
+
+| | Plain (step 6) | LangGraph |
+| --- | --- | --- |
+| Engine code | ~40 lines | ~75 lines (graph + pause) + ~75 lines (saver), plus 1 dependency (14 packages, 24 MB) |
+| Branches and loops | `if`s in a loop; the planner's retry hidden inside a step | Declared edges, drawn for you |
+| Pausing for a person | Not possible: the run ends, and review lives in the API | `interrupt()` + a saver: the run really waits, even across a restart |
+| Debugging | Your own stack traces | Errors come from inside LangGraph's runner; writing the saver meant reading its source |
+| Start-up cost | None | ~3 s and ~26 MB more when loaded |
+| Keeping to 2 new tables | Yes | Only with a custom saver (the built-in Postgres one adds 3 tables and keeps every checkpoint) |
+
+**Which I'd pick for this project**: plain, as the default. The pipeline is a straight line with one early exit and one retry, and review already happens at the end, through the API. LangGraph's real strength, a run that waits for a person **in the middle** and carries on later, isn't needed yet. It would earn its place with parallel steps, several pauses mid-run, a chat with memory, or a team that already uses it. Keeping it behind the switch until step 15 costs nothing, since the plain engine never loads it. The decision is yours.
+
+**What I learned**
+- **A graph framework declares what a runner does in code**: nodes, edges, state. What it really adds is pausing, resuming and the drawing.
+- **State is saved, context is handed in.** Rules, budget and callbacks don't belong in a checkpoint.
+- **A checkpoint is the state plus "what's next" plus pending writes.** A pause is just a pending write. Resuming re-runs the paused node from the top, so code before `interrupt()` must be safe to run twice.
+- **When to save is a design choice**: after every step (resume after a crash) or only at the pause (fewer writes, redo a cut-off run). This app only needs the pause.
+- **To prove two engines match, record once and replay into both.** Same answers in, so any difference is the engine's.
+- **Frameworks have weight**: ~6 s and tens of MB just to import. On a 512 MB server, load it only when it's used.
+- **Real runs keep finding what tests miss**: the thought signature, the size of the saved state, a final check too noisy to be useful.
+
+**Changed from the plan**
+- **The trace comes from the shared `run_step`, not from LangGraph's streamed updates.** The drawer needs "running" before a step starts, and both engines must record identical traces. Streaming would be a second way to the same result.
+- **A column of its own** (`tailor_checkpoint`), not inside `tailor_run`, so polling stays small.
+- **The loop is on the planner itself**, not `verify_plan → plan`. Looping from the end would run the writer twice and give a different result from the plain engine.
+- **Review**: each decision is still saved by the API as you make it (feedback events). Only **Finish review** resumes the graph. Finish review and its final check are new, and both engines have them.
+- **"Same eval numbers"** is shown with replay tests and one recorded real run, because `evals/cases/` is still empty.
+- **Also fixed: the eval cache** now keeps Gemini's thought signatures.
+- The default engine stays `plain` until you choose.
+
+**Files changed**
+- `src/job_hunt_agent/cv_tailor/graph.py` (new): the graph, the pause, `RowSaver`
+- `src/job_hunt_agent/cv_tailor/pipeline.py`: `run_step` shared by both engines, `plan_once` + `needs_replan`, `PIPELINE_ENGINE`; `read_cv` drops the PDF once read, `map_evidence` drops embeddings once searched
+- `src/job_hunt_agent/cv_tailor/review.py`: `finish_review`; `state.py`: `review_decisions`, `final_check`
+- `src/job_hunt_agent/api.py`: runs remember their engine, `POST …/tailor-run/finish`, decisions locked after finishing, the checkpoint column, LangGraph imported only when used
+- `migrations/016_tailor_checkpoint.sql` (new)
+- `front-end/src/v2/Plan.jsx` (Finish review, the final check, locked cards), `TailorRun.jsx` (engine in "How this was made"), `v2.css`
+- `evals/pipelines.py` (`pipeline_v4_langgraph`), `evals/llm_cache.py` (whole model turn kept)
+- `tests/test_graph.py` (new, 12 tests); `test_pipeline.py`, `test_review.py`, `test_evals.py` updated (306 tests)
+- `docs/cv-tailoring/graph.md` (new), `README.md` (`PIPELINE_ENGINE`), `pyproject.toml` / `uv.lock` (`langgraph`)
+
+**Next**: choose the engine (try **Run again** + **Finish review** in the browser on each, if you like), then Step 12: render the final CV and check it really fits on one page.

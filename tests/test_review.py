@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 
 from evals.usage_report import summarise
 from job_hunt_agent import api
-from job_hunt_agent.cv_tailor.review import check_text, decide, event_row, final_cv, review_progress
+from job_hunt_agent.cv_tailor.review import check_text, decide, event_row, final_cv, finish_review, review_progress
 from job_hunt_agent.cv_tailor.rules import CheckContext
 
 CV = {"sections": [
@@ -96,6 +96,33 @@ def test_the_final_cv_has_accepted_and_edited_changes_only():
     assert final["cv"]["sections"][0]["entries"][0]["bullets"] == ["My version", card()["newText"]]
     assert final["changed"] == [card()["newText"], "My version"]
     assert CV["sections"][0]["entries"][0]["bullets"][0].startswith("Built")  # the original is untouched
+
+
+def test_finishing_checks_the_final_cv_as_a_whole():
+    # Accepting both rewrites makes "Built" open 3 bullets: no single card shows that
+    cv = copy.deepcopy(CV)
+    cv["sections"][0]["entries"][0]["bullets"].append("Built a dashboard for 10 plants")
+    cards = [
+        card("c1", new_text="Built one pipeline from 10 notebooks", decision={"action": "accept", "finalText": None}),
+        card("c2", target="0.0.0", new_text="Built a retry framework, cutting compute 99%",
+             decision={"action": "edit", "finalText": "Built a retry framework cutting compute 99%"}),
+        card("c3", type="cut", target="0.0.2", new_text=None),
+        card("c4", type="budget", target=None, new_text=None),
+    ]
+    check = finish_review(cv, cards, CTX)
+    assert check["status"] == "check" and check["applied"] == 2 and check["undecided"] == 1
+    assert {p["rule"] for p in check["problems"]} == {"repeated_verb"}
+    assert all(p["new"] for p in check["problems"])  # the starting CV had "Built" twice: not a hard problem
+    assert check["lineDelta"] <= 0
+
+    # Nothing accepted: the starting CV, which passes
+    assert finish_review(CV, [card()], CTX) == {"status": "ready", "lineDelta": 0, "problems": [], "applied": 0, "undecided": 1}
+
+    # A problem already in the CV you started from is listed but doesn't count
+    dashed = copy.deepcopy(cv)
+    dashed["sections"][0]["entries"][0]["bullets"][1] = "Merged 10 notebooks — one pipeline"
+    check = finish_review(dashed, [card(decision={"action": "reject", "finalText": None})], CTX)
+    assert check["status"] == "ready" and [(p["rule"], p["new"]) for p in check["problems"]] == [("no_dashes", False)]
 
 
 def test_review_progress_counts_changes_not_the_length_note():
@@ -208,3 +235,24 @@ def test_guests_cannot_review(monkeypatch):
     monkeypatch.setattr(api, "APP_ACCESS_KEY", "secret")
     assert client.put("/api/tracker/3/tailor-run/changes/c1", headers={"X-Guest": "1"},
                       json={"runId": "r1", "action": "accept"}).status_code == 403
+
+
+def test_finish_review_saves_the_final_check_and_locks_the_decisions(monkeypatch):
+    db = fake_db(monkeypatch, a_run([card(decision={"action": "accept", "finalText": None})]))
+    res = client.post("/api/tracker/3/tailor-run/finish", json={"runId": "r1"})
+    assert res.status_code == 200
+    check = res.json()["run"]["finalCheck"]
+    assert check["status"] == "ready" and check["applied"] == 1 and check["resumedGraph"] is False
+    assert db.run["finalCheck"]["at"]
+    # Locked: no more decisions, and finishing twice is refused
+    assert client.put("/api/tracker/3/tailor-run/changes/c1", json={"runId": "r1", "action": "undo"}).status_code == 409
+    assert client.post("/api/tracker/3/tailor-run/finish", json={"runId": "r1"}).status_code == 409
+
+
+def test_finish_review_refuses_a_replaced_run_or_one_with_nothing_to_review(monkeypatch):
+    fake_db(monkeypatch, a_run([card()]))
+    assert client.post("/api/tracker/3/tailor-run/finish", json={"runId": "old"}).status_code == 409
+    old = a_run([card()])
+    del old["result"]["cv"]
+    fake_db(monkeypatch, old)
+    assert client.post("/api/tracker/3/tailor-run/finish", json={"runId": "r1"}).status_code == 400

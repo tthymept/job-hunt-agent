@@ -805,6 +805,15 @@ th.c-move .th-sort:hover{background:var(--hover);}
 .change-msg{padding:0 12px 8px;margin:0;}
 .final-cv{padding:12px 14px;margin:16px 0;}
 .final-cv .fact-actions{margin:6px 0;}
+.finish-review{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:8px 0;}
+.finish-review .fit-note{flex:1;min-width:200px;}
+.final-check{border:1px solid var(--border);border-radius:8px;padding:8px 12px;margin:8px 0;font-size:13px;}
+.final-check.ready b{color:var(--ok);}
+.final-check.check b{color:var(--warn);}
+.final-check ul{margin:4px 0;padding-left:4px;list-style:none;}
+.final-check li{margin:2px 0;}
+.final-before{font-size:12.5px;color:var(--sub);}
+.final-before summary{cursor:pointer;}
 .final-preview{margin-top:6px;font-size:12.5px;}
 .final-preview summary{cursor:pointer;color:var(--sub);font-weight:500;padding:4px 0;}
 .final-preview h5{font-size:12px;text-transform:uppercase;letter-spacing:.04em;margin:10px 0 2px;}

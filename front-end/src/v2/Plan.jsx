@@ -86,7 +86,7 @@ function EditBox({ change: c, check, onSave, onCancel, busy }) {
 
 const DECISION_LABEL = { accept: '✓ Accepted', edit: '✎ Edited', reject: '✗ Rejected' }
 
-function ChangeCard({ change: c, act, check }) {
+function ChangeCard({ change: c, act, check, locked }) {
   const [mode, setMode] = useState(null) // null, 'edit', 'reject' or 'fact'
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
@@ -161,7 +161,7 @@ function ChangeCard({ change: c, act, check }) {
       )}
       {!decision && <RuleIssues issues={c.issues} />}
 
-      {c.type !== 'budget' && (
+      {c.type !== 'budget' && !locked && (
         <div className="change-actions">
           {decision ? (
             <button className="btn sm quiet" disabled={busy} onClick={() => send({ action: 'undo' })}>Undo</button>
@@ -223,10 +223,63 @@ function cvText(final) {
   return lines.join('\n').trim()
 }
 
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`
+
+function lengthText(delta) {
+  if (delta < 0) return `About ${plural(-delta, 'line')} shorter than the CV you started from`
+  if (delta === 0) return 'About the same length as the CV you started from'
+  return `About ${plural(delta, 'line')} longer than the CV you started from: cut something so it stays on one page`
+}
+
+// What Finish review found when it checked the final CV as a whole. Only
+// problems your changes brought in count; ones already in the CV you started
+// from are listed out of the way.
+function FinalCheck({ check }) {
+  const fresh = check.problems.filter(p => p.new)
+  const before = check.problems.filter(p => !p.new)
+  const issues = fresh.length + (check.lineDelta > 0 ? 1 : 0)
+  return (
+    <div className={`final-check ${check.status}`}>
+      <b>{check.status === 'ready' ? '✓ Final check passed' : `⚠ Final check: ${plural(issues, 'thing')} to look at`}</b>
+      <ul>
+        <li>{check.lineDelta > 0 ? '⚠' : '✓'} {lengthText(check.lineDelta)}</li>
+        {fresh.length === 0
+          ? <li>✓ Your changes don't break any rule, including rules that compare lines with each other</li>
+          : fresh.map((p, i) => <li key={i}>⚠ {p.message} <span className="fit-note">{p.where}</span></li>)}
+        {check.undecided > 0 && <li>{plural(check.undecided, 'change')} you didn't decide on were left out</li>}
+      </ul>
+      {before.length > 0 && (
+        <details className="final-before">
+          <summary>{plural(before.length, 'problem')} already in the CV you started from</summary>
+          <ul>{before.map((p, i) => <li key={i}>{p.message} <span className="fit-note">{p.where}</span></li>)}</ul>
+        </details>
+      )}
+      <p className="fit-note">Your decisions are locked. To change them, run the tailoring again.</p>
+    </div>
+  )
+}
+
 // The CV the run started from, with every accepted or edited change made
-function FinalCv({ final, review }) {
+function FinalCv({ final, review, finalCheck, onFinish }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(null)
   if (!final) return null
   const changed = new Set(final.changed)
+  const undecided = review.total - review.reviewed
+
+  async function finish() {
+    if (blockedForGuest()) return
+    setBusy(true)
+    setError(null)
+    try {
+      await onFinish()
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
   return (
     <div className="card final-cv">
       <div className="fit-head">
@@ -234,6 +287,16 @@ function FinalCv({ final, review }) {
         <span className="fit-note">{review.reviewed} of {review.total} changes reviewed</span>
       </div>
       <p className="fit-note">Your CV with every change you accepted or edited. Copy it into your CV file.</p>
+      {finalCheck ? <FinalCheck check={finalCheck} /> : (
+        <div className="finish-review">
+          <button className="btn sm primary" disabled={busy} onClick={finish}>Finish review</button>
+          <span className="fit-note">
+            Locks your decisions and checks the whole CV: its length, and rules that compare lines with each other
+            {undecided > 0 && `. ${plural(undecided, 'change')} you haven't decided on will be left out`}.
+          </span>
+          {error && <p className="url-msg change-msg">{error}</p>}
+        </div>
+      )}
       <div className="fact-actions">
         <CopyButton text={cvText(final)} label="Copy all" />
         <CopyButton text={final.changed.join('\n')} label={`Copy changed lines only (${final.changed.length})`} />
@@ -292,7 +355,16 @@ export default function Plan({ run, trackingId, onRunUpdate }) {
     return readResult(res, 'Could not check the text.')
   }
 
-  const cardProps = { act, check }
+  async function finish() {
+    const res = await apiFetch(`/api/tracker/${trackingId}/tailor-run/finish`, {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ runId: run.runId }),
+    })
+    onRunUpdate((await readResult(res, 'Could not finish the review.')).run)
+  }
+
+  const cardProps = { act, check, locked: Boolean(run.finalCheck) }
   return (
     <div className="plan">
       <div className={`plan-verdict ${verdict.status}`}>
@@ -315,7 +387,7 @@ export default function Plan({ run, trackingId, onRunUpdate }) {
           <ul>{keepAsIs.map(k => <li key={k.where}><b>{k.where}</b>: {k.why}</li>)}</ul>
         </details>
       )}
-      <FinalCv final={run.finalCv} review={run.review} />
+      <FinalCv final={run.finalCv} review={run.review} finalCheck={run.finalCheck} onFinish={finish} />
     </div>
   )
 }

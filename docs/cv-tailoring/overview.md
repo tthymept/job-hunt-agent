@@ -89,7 +89,8 @@ src/job_hunt_agent/cv_tailor/
 ├── jd_parser.py      # step 5  JD → JDProfile (structured output)
 ├── eligibility.py    # step 5  code-only gate
 ├── state.py          # step 6  Pydantic TailorState
-├── pipeline.py       # step 6  plain-Python runner (step 11: LangGraph graph)
+├── pipeline.py       # step 6  plain-Python runner
+├── graph.py          # step 11 the same pipeline as a LangGraph graph, pause for review, saver
 ├── evidence.py       # step 7  evidence mapper agent
 ├── planner.py        # step 8  change plan
 ├── writer.py         # step 10 writer agent
@@ -137,7 +138,7 @@ Guests see that the feature exists, but facts, rules, runs and change lists are 
 
 ## Data model (new tables)
 
-Migration numbers are set when each step is built. The rule: a **table** for lists of items that other data points at or that keep growing; a **column** for data that's small and saved as one piece. That keeps the whole upgrade to **2 new tables** (plus 7 columns).
+Migration numbers are set when each step is built. The rule: a **table** for lists of items that other data points at or that keep growing; a **column** for data that's small and saved as one piece. That keeps the whole upgrade to **2 new tables** (plus 8 columns).
 
 | Where | Type | Step | Holds |
 | --- | --- | --- | --- |
@@ -147,6 +148,7 @@ Migration numbers are set when each step is built. The rule: a **table** for lis
 | `user_job_tracking.jd_profile` | column | 5 | the parsed JD for this job, with the hash of the description it came from |
 | `user_job_tracking.upload_cv_structure` | column | 8b | what was read from the CV uploaded for a job, so it's read once, whichever job reuses it |
 | `user_job_tracking.tailor_run` | column | 6 | the latest tailoring run for this job: status, current node, state, trace, tokens, timings |
+| `user_job_tracking.tailor_checkpoint` | column | 11 | LangGraph engine only: the run paused for review (its latest checkpoint), until Finish review |
 | `fact_bank.embedding` | column | 7 | the fact's embedding, for fact search |
 | `cv_feedback_events` | table | 9 | each accept / edit / reject: generated text, final text, reason tag, change (from step 13 also its embedding) |
 | `users.profile_run` | column | 14 | the GitHub agent's progress, its questions and your answers |
@@ -166,7 +168,7 @@ Migration numbers are set when each step is built. The rule: a **table** for lis
 | 8b | Start from any job's CV (see the [build log](BUILD_LOG.md#step-8b-start-from-any-jobs-cv-11-dec-2026)) | Choosing the input, reading a file once | Built: run migration 014 |
 | 9 | [Human review + feedback capture](steps/09-human-review.md) | Human in the loop, capturing signal | Built: run migration 015 |
 | 10 | [Writer with tools](steps/10-writer-agent.md) | Self-correction with tools vs an LLM critic | Built |
-| 11 | [Port to LangGraph](steps/11-langgraph-port.md) | What a framework buys you: graph, interrupts, checkpoints | Not started |
+| 11 | [Port to LangGraph](steps/11-langgraph-port.md) | What a framework buys you: graph, interrupts, checkpoints | Built: run migration 016 to try it |
 | 12 | [Render + one-page verifier](steps/12-render-verifier.md) | Measuring instead of estimating | Not started |
 | 13 | [Learning: rule proposals + few-shot](steps/13-learning.md) | Memory instead of fine-tuning | Not started |
 | 14 | [GitHub profile builder agent](steps/14-profile-builder.md) | Open-ended exploration agent, ask-the-user tool | Not started |

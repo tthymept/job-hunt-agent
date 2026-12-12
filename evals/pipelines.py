@@ -16,6 +16,8 @@ are scored the same way.
     pipeline_v3    the planner instead of the classic writer (step 8)
     pipeline_v4_critic   + failing drafts fixed by a critic model and one rewrite (step 10)
     pipeline_v4_tools    + failing drafts fixed by the writer agent with exact tools (step 10)
+    pipeline_v4_langgraph   pipeline_v4_tools on the LangGraph engine (step 11): with
+                   the eval cache replaying the same answers, it must score the same
 """
 
 import contextlib
@@ -112,16 +114,23 @@ def run_single_prompt(case: Case, client) -> tuple[dict, dict]:
     return cv.model_dump(), {}
 
 
-def run_engine(case: Case, client, nodes) -> tuple[dict, dict]:
-    """Runs the step-by-step pipeline (cv_tailor/pipeline.py) with these nodes,
-    every Gemini call going through the eval cache."""
+def run_engine(case: Case, client, nodes, engine: str = "plain") -> tuple[dict, dict]:
+    """Runs the step-by-step pipeline (cv_tailor/pipeline.py, or graph.py for
+    the LangGraph engine) with these nodes, every Gemini call going through the
+    eval cache."""
     old = tailor_agent.client, tailor_agent._embedding_cache, llm.client
     tailor_agent.client, tailor_agent._embedding_cache, llm.client = client, {}, client
     try:
         ctx = RunContext(rules=CheckContext())
         state = TailorState(run_id="eval", tracking_id=0, cv=case.master_cv, jd_text=case.jd,
                             tailor_anyway=True, facts=copy.deepcopy(case.facts))
-        state = run_pipeline(state, nodes, ctx)
+        if engine == "langgraph":
+            from langgraph.checkpoint.memory import InMemorySaver
+            from job_hunt_agent.cv_tailor.graph import run_graph
+            # Ends paused for a review nobody gives here: the plan is what's scored
+            state, _ = run_graph(state, nodes, ctx, InMemorySaver())
+        else:
+            state = run_pipeline(state, nodes, ctx)
     finally:
         tailor_agent.client, tailor_agent._embedding_cache, llm.client = old
     if state.stopped_reason:
@@ -167,6 +176,11 @@ def run_pipeline_v4_tools(case: Case, client) -> tuple[dict, dict]:
     return run_engine(case, client, PIPELINE_V4)
 
 
+def run_pipeline_v4_langgraph(case: Case, client) -> tuple[dict, dict]:
+    """Step 11: the same pipeline on the LangGraph engine."""
+    return run_engine(case, client, PIPELINE_V4, engine="langgraph")
+
+
 def write_changes_critic(state: TailorState, ctx: RunContext) -> TailorState:
     """write_changes with a critic model instead of tools: problems in words, one rewrite."""
     return polish(state, ctx, write_with_critic)
@@ -206,6 +220,7 @@ PIPELINES = {
     "pipeline_v3": run_pipeline_v3,
     "pipeline_v4_critic": run_pipeline_v4_critic,
     "pipeline_v4_tools": run_pipeline_v4_tools,
+    "pipeline_v4_langgraph": run_pipeline_v4_langgraph,
 }
 # Free to run, so they're always included in the summary for reference
 REFERENCE_PIPELINES = ("your_final", "no_change")

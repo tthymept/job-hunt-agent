@@ -105,6 +105,7 @@ RAPIDAPI_KEY=...
 THEIRSTACK_API_KEY=...      # Thailand interests; stays within a 180-credit-a-month budget
 GEMINI_API_KEY=...
 APP_ACCESS_KEY=                 # optional locally; required when deployed
+PIPELINE_ENGINE=plain           # optional: "langgraph" runs CV tailoring on LangGraph (needs migration 016)
 ```
 
 ### 2. Run
