@@ -1,6 +1,6 @@
 # Step 13: Learning: rule proposals + few-shot memory
 
-**Phase:** Rendering and learning · **Depends on:** step 12 (needs feedback events from step 9 and some real usage) · **Status:** Not started
+**Phase:** Rendering and learning · **Depends on:** step 12 (needs feedback events from step 9 and some real usage) · **Status:** Not started. Put off on 12 Dec 2026: there were 3 review decisions (all accepts, no bullets) and no eval cases, so there was nothing to learn from yet. Come back after 5-10 real reviews with edits or rejections.
 
 ## Goal
 

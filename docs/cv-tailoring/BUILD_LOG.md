@@ -919,3 +919,75 @@ Also seen, not this step's job: the planner again put a text-to-SQL bullet under
 - `pyproject.toml` / `uv.lock`: `pdfminer.six`, and `fonttools` (dev only)
 
 **Next**: Step 13, learning: rule proposals from your review decisions, and accepted bullets reused as examples.
+
+---
+
+## Step 13 put off (12 Dec 2026)
+
+Step 13 learns from your review decisions. The usage report showed **3 decisions on 2 runs, all accepts** (2 header lines, 1 reorder): no edits, no rejections, no accepted bullets. And `evals/cases/` is still empty. Built now, it would show an empty "Suggested rules" box and could only be checked on made-up data. It waits until you've reviewed 5-10 real applications (with Edit/Reject and the reason chips where they fit). Step 14 only needs the fact bank, so it went first.
+
+---
+
+## Step 14: GitHub profile builder (12 Dec 2026)
+
+**Status**: built and tested, tried on your real GitHub (no database). To use it: run `migrations/017_profile_run.sql`, then My CV → **Facts** → **Import from GitHub**. Optional: `GITHUB_TOKEN` in `.env` raises GitHub's limit from 60 requests an hour to 5,000.
+
+**What we built**
+- **The builder** (`cv_tailor/profile_builder.py`):
+  - **Code** lists your repos (forks left out, the 6 most recently active) and, for each, fetches its README, its file list and who made its commits.
+  - **One small agent per repo** decides which files are worth reading, with one tool: `read_file`. It can only read files from that repo's list, text files only, and not build output or data folders. At most 4 reads per repo, 15 per run, 4 turns. Then one structured call writes the facts.
+  - **Code checks every fact**. It must cite a file the agent actually read. Its numbers must be in that file and its tools somewhere in the repo. A dependency list (`pyproject.toml`, `package.json`) can't be a fact's source. A fact you already have (same meaning, by embeddings) is skipped. Metric tags the fact's own text doesn't state are removed.
+  - **Project names come from code**: a repo's facts join the project of yours they're closest to (by embeddings), so `job-hunt-agent` joins "Job Hunt AI".
+  - **Questions without pausing**: where the commits show other people's work (you made under 90% of them), or the repo says "we" or names a teammate, the fact gets a question: **Mine / Teammate's / Not sure**. Teammate's deletes the fact.
+  - GitHub replies are cached for a day, so a second import doesn't spend the hourly limit again. If the limit is reached, the run stops and keeps what it found.
+- **Background run** (`api.py`): `POST /api/facts/import-github` starts it, `GET` polls it, `POST …/answers/{id}` answers a question. Progress, the summary and the questions are saved in `users.profile_run`. New facts go into `fact_bank` as **unconfirmed**, with source "From GitHub › repo/file" and their embedding.
+- **Facts tab**: **Import from GitHub** → your username → a live log ("Read uni-copilot/pyproject.toml") → "Added 7 facts from 2 repositories, unconfirmed", plus what was left out and why → question cards.
+
+**Tried for real** (your GitHub: 4 public repos; your spec's 13 facts as the facts you already have)
+
+| Run | Repos | Time | GitHub requests | AI calls | Tokens | New facts | Left out |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | 4 | 35 s | 23 | 18 | 70,566 | 10 | 1 already yours, 2 not backed |
+| 2 (your facts out of the prompt) | 4 | 30 s | 22 | 14 | 47,936 | 12 | 2 not backed |
+| 3 (fixes below) | 2 | 17 s | 13 | 7 | 25,552 | 7 | 1 not backed |
+| 4 | 2 | 2 s | (limit) | 1 | 3,478 | 0 | stopped: GitHub's hourly limit, reported cleanly |
+
+**What the real runs found**
+
+| Found | Fix |
+| --- | --- |
+| Run 1: two facts claimed "SHA-256 deduplication" and "Delta Lake", which weren't in the files read. The model had **copied them from your existing facts**, listed in the prompt to avoid repeats. The source check caught both. | Your facts are no longer in the prompt. Code skips the ones you have (by meaning) instead. |
+| The URECA repo's facts were filed under "Self-Learning-Framework-for-Industrial-Fault-Prediction" | Code names a repo's facts after your closest project (similarity 0.7+, set from the real scores: the right project scored 0.73-0.86) |
+| "Configured environment dependency management utilizing uv and Python 3.14+…", with version numbers as metrics | A dependency list can't be a fact's source |
+| job-hunt-agent gave 0 facts in run 2. Its 2 facts cited the README but took "103 tests" from the build log | Correctly dropped (exact sources). The prompt now asks for at least 3 facts when a repo shows that much: run 3 gave 5 |
+| Metric tags with numbers the fact doesn't state (React "18", four counts from another sentence) | Only numbers in the fact's own text are kept, and only those are checked against the source (a stray tag had got a good fact dropped in the tests) |
+| "Fetched saved search interests…": what the app does, not what you did | Prompt: say what the student did |
+
+Run 3's facts, for you to judge: 5 for Job Hunt AI (the FastAPI service, the search agent with JSearch/TheirStack and Gemini enrichment in batches of 10, the embedding-based tailor agent, the React + Vite front end, the GitHub Actions fetch flow) and 2 for URECA (the ingestion pipeline over 167 waveform files with SQLite, the 1-D CNN in PyTorch). The React/Vite one is the weakest. No questions came up: you made 100% of the commits in all 4 repos, so the question cards haven't been seen with real data. Run 2 also proposed "Implemented 272 offline tests", which is true and from your README, but your spec says you dropped that number from your CV. It's unconfirmed, so you'd delete it. That's the kind of pattern step 13 could learn.
+
+**Done when** asks how many facts you confirm vs delete: that's yours to fill in after your first real import.
+
+**What I learned**
+- **An exploration agent needs walls, not trust**: one read-only tool, an allowlist (only files from the repo's own list), caps per repo and per run, and a fixed number of turns.
+- **Untrusted input in, checked output out.** A README could say anything; every fact still has to point at a file that was read and contain only numbers that file has.
+- **Context leaks.** Showing the model your facts "so it won't repeat them" made it copy claims from them. Give the model only what it needs, and do the comparing in code.
+- **Not every question needs a pause.** The plan's `ask_user` would have stopped the run for an answer that only decides one fact. Attaching the question to the fact gives the same result without the waiting, the saved state or the resume.
+- **Let code decide what it can measure**: which project a fact belongs to (embeddings), whether to ask about ownership (commit counts), whether a number is real (the source text).
+- **Free API limits are part of the design.** 60 requests an hour is about 2 imports. The day-long cache and the clean stop matter as much as the agent.
+
+**Changed from the plan**
+- **No `ask_user` tool**: questions come from code (commit counts, or the model marking a fact "unclear") and are attached to the facts. No pause, no LangGraph needed.
+- **One agent per repo** instead of one agent choosing repos: with 4-6 repos, code lists them, and per-repo agents keep each conversation small (25-70k tokens a run).
+- **A duplicate is skipped**, not attached to the existing fact as extra provenance: `fact_bank` keeps one source per fact. The run's summary shows each skipped fact and the one it matched.
+- `list_files` became the file list shown up front (one request per repo instead of one per folder).
+- Migration 017 (016 went to step 11).
+
+**Files changed**
+- `src/job_hunt_agent/cv_tailor/profile_builder.py` (new); `llm.py` (two model slots)
+- `src/job_hunt_agent/api.py`: the GitHub import endpoints and background run
+- `migrations/017_profile_run.sql` (new)
+- `front-end/src/v2/GithubImport.jsx` (new), `Facts.jsx` (the button), `v2.css`
+- `tests/test_profile_builder.py` (new, 13 tests: a fake GitHub and a scripted model); 331 tests
+- `README.md` (`GITHUB_TOKEN`)
+
+**Next**: Step 15, cutover + write-up. Its TL;DR comes first, because it deletes code.

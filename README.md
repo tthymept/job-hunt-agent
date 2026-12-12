@@ -106,6 +106,7 @@ THEIRSTACK_API_KEY=...      # Thailand interests; stays within a 180-credit-a-mo
 GEMINI_API_KEY=...
 APP_ACCESS_KEY=                 # optional locally; required when deployed
 PIPELINE_ENGINE=plain           # optional: "langgraph" runs CV tailoring on LangGraph (needs migration 016)
+GITHUB_TOKEN=                   # optional: Import from GitHub gets 5,000 requests an hour instead of 60
 ```
 
 ### 2. Run

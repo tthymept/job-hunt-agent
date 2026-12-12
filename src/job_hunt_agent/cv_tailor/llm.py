@@ -41,6 +41,8 @@ MODELS = {
     "evidence_answer": DEFAULT_MODEL,   # ...and its final answer
     "planner": DEFAULT_MODEL,
     "writer": DEFAULT_MODEL,           # the writer agent (and its critic variant, in the evals)
+    "profile_explore": DEFAULT_MODEL,  # the GitHub profile builder's reading loop
+    "profile_answer": DEFAULT_MODEL,   # ...and the facts it writes per repo
 }
 
 # Seconds to wait before each retry when Gemini says "too many requests" (429)

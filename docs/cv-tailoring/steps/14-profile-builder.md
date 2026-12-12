@@ -1,6 +1,6 @@
 # Step 14: GitHub profile builder agent
 
-**Phase:** Rendering and learning · **Depends on:** step 13 · **Status:** Not started
+**Phase:** Rendering and learning · **Depends on:** step 3 (step 13 was put off) · **Status:** Built (12 Dec 2026). Questions are attached to facts instead of pausing the agent, and the migration is 017. See the [build log](../BUILD_LOG.md#step-14-github-profile-builder-12-dec-2026).
 
 ## Goal
 

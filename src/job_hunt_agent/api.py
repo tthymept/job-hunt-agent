@@ -34,6 +34,8 @@ from job_hunt_agent.cv_tailor.jd_parser import PARSER_VERSION as JD_PARSER_VERSI
 from job_hunt_agent.cv_tailor.jd_parser import JDProfile, description_hash, parse_jd
 from job_hunt_agent.cv_tailor.jd_parser import tidy as tidy_jd_profile
 from job_hunt_agent.cv_tailor.jd_parser import model_name as jd_model_name
+from job_hunt_agent.cv_tailor.llm import Budget, RateLimited, budget_scope
+from job_hunt_agent.cv_tailor.profile_builder import GitHubError, import_github, username_ok
 from job_hunt_agent.cv_tailor.pipeline import PIPELINE as TAILOR_PIPELINE, PIPELINE_ENGINE, RunContext, initial_trace, run_pipeline
 from job_hunt_agent.cv_tailor.review import TEXT_TYPES, decide, event_row, final_cv, finish_review, review_progress
 from job_hunt_agent.cv_tailor.review import check_text as check_change
@@ -1610,6 +1612,140 @@ def delete_fact(fact_id: int):
     if not rows:
         raise HTTPException(status_code=404, detail="Fact not found.")
     return {"deleted": fact_id}
+
+
+# ---------- GitHub import ----------
+# The profile builder (cv_tailor/profile_builder.py) reads the user's public
+# repos in the background and adds facts, unconfirmed, like facts read from the
+# CV. Its progress, and its questions about whose work a fact is, are kept in
+# users.profile_run, which the Facts tab polls.
+
+# Optional: raises GitHub's limit from 60 requests an hour to 5,000
+GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN") or None
+PROFILE_MAX_CALLS = 40
+PROFILE_MAX_TOKENS = 250_000
+
+
+def load_profile_run(uid: int) -> dict | None:
+    rows = supabase.table("users").select("profile_run").eq("user_id", uid).execute().data
+    return rows[0].get("profile_run") if rows else None
+
+
+def save_profile_run(uid: int, run: dict) -> None:
+    supabase.table("users").update({"profile_run": run}).eq("user_id", uid).execute()
+
+
+def add_github_facts(uid: int, facts: list[dict]) -> dict[str, int]:
+    """Adds the builder's facts, unconfirmed, with their embeddings. Returns
+    {text: fact_id} for the ones added (one at a time, so a fact added
+    meanwhile with the same text only skips that one)."""
+    added = {}
+    for f in facts:
+        row = {
+            "user_id": uid, "project_or_role": f["project"][:MAX_PROJECT_CHARS], "text": f["text"][:MAX_FACT_CHARS],
+            "tools": [t[:80] for t in f["tools"]][:MAX_FACT_LIST_ITEMS],
+            "metrics": [m[:80] for m in f["metrics"]][:MAX_FACT_LIST_ITEMS],
+            "source_type": "github", "source_ref": f["sourceRef"], "confirmed": False, "embedding": f.get("embedding"),
+        }
+        try:
+            rows = supabase.table("fact_bank").insert(row).execute().data
+        except Exception as e:
+            if not is_duplicate_error(e):
+                raise
+            continue
+        if rows:
+            added[row["text"]] = rows[0]["fact_id"]
+    return added
+
+
+def execute_github_import(uid: int, run: dict) -> None:
+    """Runs the profile builder and saves its progress as it goes. Called in
+    the background, so it never raises: a failure is saved on the run."""
+    def log(line: str) -> None:
+        run["log"] = (run["log"] + [line])[-50:]
+        save_profile_run(uid, run)
+
+    budget = Budget(PROFILE_MAX_CALLS, PROFILE_MAX_TOKENS)
+    try:
+        run["status"] = "running"
+        existing = [{"id": r["fact_id"], "project": r["project_or_role"], "text": r["text"], "embedding": r.get("embedding")}
+                    for r in load_facts(uid)]
+        with budget_scope(budget):
+            result = import_github(run["username"], existing, GITHUB_TOKEN, on_log=log)
+        added = add_github_facts(uid, result["facts"])
+        questions = [
+            {"id": f"q{i + 1}", "factId": added[f["text"]], "repo": f["repo"], "fact": f["text"], "why": f["question"],
+             "answer": None}
+            for i, f in enumerate(f for f in result["facts"] if f["question"] and f["text"] in added)
+        ]
+        run.update(
+            status="done", stoppedReason=result["stopped"], questions=questions,
+            result={"added": len(added), "repos": result["repos"], "requests": result["requests"],
+                    "duplicates": [{"text": d["text"], "sameAs": d["same_as"]} for d in result["duplicates"]],
+                    "dropped": result["dropped"]},
+        )
+    except GitHubError as e:
+        run.update(status="failed", stoppedReason=str(e))
+    except RateLimited:
+        run.update(status="failed", stoppedReason="Gemini's rate limit didn't clear after several retries. Try again later.")
+    except Exception as e:
+        print(f"GitHub import {run['runId']} failed: {e}")
+        run.update(status="failed", stoppedReason=f"error: {type(e).__name__}: {e}")
+    used = budget.used
+    run["usage"] = {"llmCalls": used.calls, "tokensIn": used.tokens_in, "tokensOut": used.tokens_out}
+    run["finishedAt"] = datetime.now(timezone.utc).isoformat()
+    save_profile_run(uid, run)
+
+
+class GithubImportBody(BaseModel):
+    username: str
+
+
+@app.post("/api/facts/import-github")
+def start_github_import(body: GithubImportBody, background_tasks: BackgroundTasks):
+    """Starts reading the user's GitHub in the background; the Facts tab
+    polls GET .../import-github for its progress."""
+    uid = get_current_user_id()
+    username = body.username.strip().lstrip("@")
+    if not username_ok(username):
+        raise HTTPException(status_code=400, detail="That isn't a GitHub username.")
+    current = run_view(load_profile_run(uid), datetime.now(timezone.utc))
+    if current and current["status"] in ("queued", "running"):
+        raise HTTPException(status_code=409, detail="Your GitHub is already being read.")
+    run = {"runId": uuid.uuid4().hex, "status": "queued", "username": username,
+           "startedAt": datetime.now(timezone.utc).isoformat(), "finishedAt": None,
+           "log": [], "questions": [], "result": None, "stoppedReason": None, "usage": None}
+    save_profile_run(uid, run)
+    background_tasks.add_task(execute_github_import, uid, run)
+    return {"run": run}
+
+
+@app.get("/api/facts/import-github")
+def get_github_import(request: Request):
+    # What it found is the owner's facts: nothing for a guest
+    if is_guest(request):
+        return {"locked": True}
+    return {"run": run_view(load_profile_run(get_current_user_id()), datetime.now(timezone.utc))}
+
+
+class GithubAnswerBody(BaseModel):
+    answer: Literal["mine", "teammate", "unsure"]
+
+
+@app.post("/api/facts/import-github/answers/{question_id}")
+def answer_github_question(question_id: str, body: GithubAnswerBody):
+    """Whose work a GitHub fact is. "teammate" deletes the fact; "mine" and
+    "unsure" keep it, still unconfirmed."""
+    uid = get_current_user_id()
+    run = load_profile_run(uid)
+    question = next((q for q in (run or {}).get("questions") or [] if q["id"] == question_id), None)
+    if question is None:
+        raise HTTPException(status_code=404, detail="Question not found.")
+    if body.answer == "teammate":
+        supabase.table("fact_bank").delete().eq("fact_id", question["factId"]).eq("user_id", uid).execute()
+    question["answer"] = body.answer
+    save_profile_run(uid, run)
+    return {"run": run, "facts": [fact_payload(r) for r in load_facts(uid)]}
 
 
 # ---------- CV rules ----------

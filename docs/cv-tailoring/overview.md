@@ -96,7 +96,7 @@ src/job_hunt_agent/cv_tailor/
 ├── writer.py         # step 10 writer agent
 ├── measure.py        # step 12 lines and page room measured from the CV's own PDF (font_widths.json)
 ├── learning.py       # step 13 feedback → rule proposals, few-shot retrieval
-└── profile_builder.py# step 14 GitHub agent
+└── profile_builder.py# step 14 GitHub agent: reads your repos, proposes facts (unconfirmed)
 evals/
 ├── cases/            # your real JD + final CV pairs (gitignored: private)
 ├── run.py            # step 2
@@ -170,8 +170,8 @@ Migration numbers are set when each step is built. The rule: a **table** for lis
 | 10 | [Writer with tools](steps/10-writer-agent.md) | Self-correction with tools vs an LLM critic | Built |
 | 11 | [Port to LangGraph](steps/11-langgraph-port.md) | What a framework buys you: graph, interrupts, checkpoints | Built: plain stays the default (migration 016 only for LangGraph) |
 | 12 | [Render + one-page verifier](steps/12-render-verifier.md) | Measuring instead of estimating | Built (option 2: check only, no PDF download) |
-| 13 | [Learning: rule proposals + few-shot](steps/13-learning.md) | Memory instead of fine-tuning | Not started |
-| 14 | [GitHub profile builder agent](steps/14-profile-builder.md) | Open-ended exploration agent, ask-the-user tool | Not started |
+| 13 | [Learning: rule proposals + few-shot](steps/13-learning.md) | Memory instead of fine-tuning | Not started: put off until there are real review decisions to learn from |
+| 14 | [GitHub profile builder agent](steps/14-profile-builder.md) | Exploration agent, untrusted input, questions without pausing | Built: run migration 017 |
 | 15 | [Cutover + results write-up](steps/15-cutover-writeup.md) | Honest reporting | Not started |
 
 This order differs from the brief's in one way: **review (step 9) comes before the writer agent and the PDF**, because a change list you can accept or reject is the MVP. Feedback captured from step 9 onwards also builds up data for step 13.

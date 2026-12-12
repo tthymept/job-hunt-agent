@@ -1,6 +1,7 @@
 import { useId, useState } from 'react'
 
 import { apiFetch, readResult, blockedForGuest, JSON_HEADERS } from '../api'
+import GithubImport from './GithubImport'
 import Icon from './Icon'
 
 // The tools and metrics inputs are comma separated: "a, b" <-> ['a', 'b']
@@ -170,6 +171,7 @@ export default function Facts({ facts, setFacts, locked, loadError, hasCv }) {
   const [filter, setFilter] = useState('all') // 'all' or 'todo'
   const [adding, setAdding] = useState(false)
   const [seeding, setSeeding] = useState(false)
+  const [importing, setImporting] = useState(false)
   const [message, setMessage] = useState(null)
 
   async function findFacts() {
@@ -238,12 +240,14 @@ export default function Facts({ facts, setFacts, locked, loadError, hasCv }) {
           <button className="btn sm" onClick={findFacts} disabled={seeding || !hasCv} title={hasCv ? '' : 'Upload your CV first'}>
             {seeding ? 'Reading your CV…' : 'Find facts in my CV'}
           </button>
+          <button className="btn sm" onClick={() => !blockedForGuest() && setImporting(true)}>Import from GitHub</button>
           <button className="btn sm primary" onClick={() => !blockedForGuest() && setAdding(true)}>
             <Icon name="plus" size={13} /> Add fact
           </button>
         </div>
       </div>
       {message && <div className="facts-msg">{message}</div>}
+      {importing && <GithubImport setFacts={setFacts} onClose={() => setImporting(false)} />}
 
       {adding && (
         <div className="card fact-new">
