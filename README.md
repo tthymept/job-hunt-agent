@@ -1,6 +1,6 @@
 # Job Hunt Pipeline
 
-An agent-based assistant for internship hunting. It searches job boards on a schedule, enriches postings with an LLM, tracks your applications in a dashboard, and suggests CV bullet rewrites tailored to each job.
+An agent-based assistant for internship hunting. It searches job boards on a schedule, enriches postings with an LLM, tracks your applications in a dashboard, and tailors your CV to each job with a multi-step pipeline: a fit check, evidence from your confirmed facts, a short change list you review, and a one-page check.
 
 Built with React, FastAPI, Supabase and Gemini as a learning and portfolio project.
 
@@ -17,7 +17,13 @@ Click **View as guest** to look around without the access key. Guest mode is rea
 - **Tabs:** split the dashboard into tabs (e.g. "Internships 2027", "Internships 2028"), move jobs between them, pick a default tab, and turn off adding to a tab you're done with.
 - **Files per job:** attach the CV and cover letter you sent for each job (PDF or Word, up to 10 MB).
 - **Add any job:** paste a posting URL (structured data → LLM → manual form fallback) or enter it by hand.
-- **CV tailoring:** upload your CV once; for each job, the most relevant bullets are rewritten to match the description without inventing facts.
+- **CV tailoring:** for each job, a pipeline runs in the background and you watch each step finish:
+  - a **fit check** against your year, graduation, availability and location (code decides, with the job's own words quoted)
+  - a **requirements match**: which of your confirmed facts proves each requirement, with honest gaps and cover-letter hints
+  - a short **change list** with exact replacement text, a reason and a priority; drafts that break a rule are fixed by a writer agent with exact tools
+  - **review**: accept, edit (with a live check) or reject each change, then **Finish review** checks the whole CV, including whether it still fits on one page, measured from your CV's own PDF
+  - start from your master CV or the CV you sent for another job. The results write-up: [docs/cv-tailoring/RESULTS.md](docs/cv-tailoring/RESULTS.md)
+- **Facts and rules:** facts read from your CV or your GitHub repos (each traced to its source, used only once you confirm it), your CV rules as editable settings, and your eligibility details.
 - **Guest mode:** visitors without the access key can browse read-only; anything that changes data asks for the key.
 - **Works on phone and tablet:** responsive layout for iPhone and iPad, installable to the Home Screen.
 
@@ -28,7 +34,8 @@ Click **View as guest** to look around without the access key. Guest mode is rea
 | Frontend | React 18, Vite, plain CSS, pdf.js |
 | Backend | FastAPI, Uvicorn, Pydantic |
 | Data | Supabase (Postgres + Storage) |
-| AI | Gemini (`gemini-3.5-flash-lite`, `gemini-embedding-001`) |
+| AI | Gemini (`gemini-3.5-flash-lite`, `gemini-embedding-001`); LangGraph as an optional engine for the tailoring pipeline |
+| CV measuring | pdfminer.six, letter widths from metric-compatible free fonts (Carlito, Arimo, Tinos, Caladea) |
 | Job data | JSearch API via RapidAPI; TheirStack API for Thailand |
 | Infra | Docker, Render, GitHub Actions, `uv` |
 
@@ -38,11 +45,14 @@ Click **View as guest** to look around without the access key. Guest mode is rea
 flowchart LR
     GA["GitHub Actions<br/>(every 2 days)"] --> FETCH[run_daily_fetch]
     FETCH --> SA[Search agent] --> JS[JSearch API]
+    SA --> TS[TheirStack API]
     SA --> GM[Gemini]
 
     FE[React app] <--> API[FastAPI]
     API --> EA[CV extract agent] --> GM
-    API --> TA[Tailor agent] --> GM
+    API --> TP["Tailoring pipeline<br/>(cv_tailor/, below)"] --> GM
+    API --> PB[GitHub profile builder] --> GH[GitHub API]
+    PB --> GM
 
     SA --> DB[(Supabase<br/>Postgres + Storage)]
     API <--> DB
@@ -58,7 +68,32 @@ flowchart LR
 | Search | `search_agent.py`, `theirstack_agent.py` | Queries JSearch (and TheirStack for Thailand), de-duplicates by apply link, enriches postings with Gemini in batches of 10 with retries |
 | Jobs manager | `jobs_manager.py` | Manages search interests, runs the daily fetch, cleans up expired jobs, logs every run |
 | CV extract | `extract_agent.py` | Turns the uploaded PDF into structured JSON (sections → entries → bullets), copying text verbatim |
-| Tailor | `tailor_agent.py` | Scores each CV bullet against the job with embeddings and cosine similarity, then rewrites the relevant ones per entry |
+| Evidence mapper | `cv_tailor/evidence.py` | Finds the confirmed fact that proves each job requirement, with `search_facts` and `get_fact` |
+| Writer | `cv_tailor/writer.py` | Rewrites a draft that fails a check until it passes, with `check_rules`, `count_lines`, `verify_numbers` and `lookup_fact` |
+| GitHub profile builder | `cv_tailor/profile_builder.py` | One read-only agent per repo reads a few files and proposes facts; code checks each against the file it cites |
+
+### The tailoring pipeline
+
+Each run happens in the background, one step after another; the drawer shows each step as it finishes.
+
+```mermaid
+flowchart LR
+    CV["Read the CV<br/>(code: measure its PDF)"] --> JD["Read the job<br/>(1 AI call, cached)"]
+    JD --> FIT{"Check eligibility<br/>(code)"}
+    FIT -- blocked --> STOP[Stop, or Tailor anyway]
+    FIT -- ok --> EV["Match evidence<br/>(agent)"]
+    EV --> PL["Plan changes<br/>(1 AI call)"]
+    PL --> WR["Polish the wording<br/>(agent, failing drafts only)"]
+    WR --> VF["Check the plan<br/>(code)"]
+    VF --> HR["You review,<br/>then Finish review (code)"]
+```
+
+- **Agents** (a model calling tools in a loop) only where the number of steps isn't known in advance: the evidence mapper, the writer and the GitHub profile builder.
+- **One AI call each, no loop:** reading the job description (`cv_tailor/jd_parser.py`), planning the changes (`cv_tailor/planner.py`) and reading facts from your CV (`cv_tailor/facts.py`).
+- **Code only:** the eligibility check, every rule and claim check, the one-page check (`cv_tailor/measure.py`) and the final verdict. The AI extracts and writes; code checks and decides.
+- **Two engines, same result:** plain Python (`cv_tailor/pipeline.py`, the default) or LangGraph (`cv_tailor/graph.py`, which pauses at your review and resumes on Finish review). Choose with `PIPELINE_ENGINE` in `.env`.
+
+The design, the step-by-step build and the results are in [docs/cv-tailoring/](docs/cv-tailoring/overview.md) and [RESULTS.md](docs/cv-tailoring/RESULTS.md).
 
 ## Project structure
 
@@ -70,7 +105,9 @@ job-hunt-agent/
 │   ├── theirstack_agent.py     #   TheirStack search for Thailand
 │   ├── jobs_manager.py         #   interests, daily fetch, cleanup
 │   ├── extract_agent.py        #   CV PDF → structured JSON
-│   ├── tailor_agent.py         #   CV tailoring
+│   ├── tailor_agent.py         #   CV tailoring (Classic)
+│   ├── cv_tailor/              #   the tailoring pipeline: rules, facts, JD parser, eligibility,
+│   │                           #   evidence and writer agents, planner, review, measuring, GitHub import
 │   └── run_daily_fetch.py      #   entry point for the scheduled fetch
 ├── front-end/src/v2/           # React + Vite app (pages and styles)
 ├── tests/                      # pytest unit tests
@@ -90,7 +127,7 @@ To run an agent on its own with the sample files, from the repo root: `uv run py
 
 - Python 3.14 with [`uv`](https://docs.astral.sh/uv/), and Node.js
 - A Supabase project with the tables `users`, `jobs`, `user_job_tracking`, `job_interests`, `fetch_logs`, and a Storage bucket named `resumes`
-- The SQL files in `migrations/` run once each, in order, in the Supabase SQL editor (they add `tracker_tabs`, the submitted date and the cover letter column)
+- The SQL files in `migrations/` run once each, in order, in the Supabase SQL editor (they add `tracker_tabs`, `status_events`, the tailoring tables `fact_bank` and `cv_feedback_events`, and JSON columns for rules, eligibility, runs and imports)
 - A RapidAPI key subscribed to JSearch, a Gemini API key, and a free TheirStack API key (for Thailand interests)
 
 ### 1. Configure
@@ -131,8 +168,9 @@ To use it from a phone or tablet on the same Wi-Fi, open the `Network:` address 
 1. **My CV:** upload your CV as a PDF.
 2. **Explore Jobs → Search interests:** add a role and country. The first search runs in the background.
 3. Add jobs to your tracker from Explore, or paste a job link on the Dashboard. With more than one tab, you're asked which tab the job goes into.
-4. Open a tracked job and click **Generate** for tailored bullet suggestions.
-5. Attach the CV and cover letter you sent in the **My Uploads** column.
+4. **My CV → Facts:** click **Find facts in my CV** (and optionally **Import from GitHub**), then confirm the facts that are true. Fill in **About me** for the fit check.
+5. Open a tracked job → **CV** tab → **Tailor my CV**. Review each change, then **Finish review** and copy the final CV.
+6. Attach the CV and cover letter you sent in the **My Uploads** column.
 
 ## Deployment
 
@@ -176,10 +214,10 @@ uv run python -m evals.run       # run every pipeline, write evals/results/summa
 | Tracker | `GET/POST /api/tracker`, `PATCH /api/tracker/{id}/status`, `PATCH /api/tracker/{id}/edit`, `PATCH /api/tracker/{id}/tab`, `PATCH /api/tracker/{id}/history/{stage_id}`, `PATCH /api/tracker/{id}/notes`, `POST/DELETE /api/tracker/{id}/upload?kind=cv\|cover_letter`, `POST /api/tracker/{id}/generate-bullets` |
 | Tabs | `GET/POST /api/tabs`, `PATCH/DELETE /api/tabs/{id}`, `PUT /api/tabs/{id}/order` |
 | CV | `GET/POST /api/cv`, `GET /api/cv/file` |
-| Facts | `GET/POST /api/facts`, `POST /api/facts/seed`, `POST /api/facts/confirm`, `PATCH/DELETE /api/facts/{id}` |
+| Facts | `GET/POST /api/facts`, `POST /api/facts/seed`, `POST /api/facts/confirm`, `PATCH/DELETE /api/facts/{id}`, `POST/GET /api/facts/import-github`, `POST /api/facts/import-github/answers/{id}` |
 | CV rules | `GET/POST /api/rules`, `PATCH/DELETE /api/rules/{id}`, `POST /api/rules/check` |
 | Fit check | `GET /api/tracker/{id}/fit`, `GET/PUT /api/me/eligibility` |
-| Tailoring runs | `POST/GET /api/tracker/{id}/tailor-run`, `PUT /api/tracker/{id}/tailor-run/changes/{change_id}`, `POST …/changes/{change_id}/check` |
+| Tailoring runs | `POST/GET /api/tracker/{id}/tailor-run`, `PUT /api/tracker/{id}/tailor-run/changes/{change_id}`, `POST …/changes/{change_id}/check`, `POST /api/tracker/{id}/tailor-run/finish` |
 | Interests | `GET/POST /api/interests`, `PATCH/DELETE /api/interests/{id}` |
 | Other | `GET /api/health`, `GET /api/me` |
 
@@ -190,6 +228,8 @@ FastAPI also serves interactive docs at `/docs` when running locally.
 - Single user with a shared access key; there are no user accounts yet.
 - Application deadlines are stored as free text, so only ISO dates show on the calendar.
 - No deadline notifications yet.
+- CV tailoring hasn't been measured on real applications yet: the eval cases aren't in. See [RESULTS.md](docs/cv-tailoring/RESULTS.md#whats-missing).
+- The tailored CV is a change list and a final CV to copy into your own file; the app doesn't produce the PDF you send.
 
 ## Roadmap
 

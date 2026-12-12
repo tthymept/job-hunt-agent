@@ -5,6 +5,7 @@ The plan for turning the current "Suggested bullets" feature into a multi-step t
 - Design brief: [design-brief.md](design-brief.md) (gitignored: private)
 - Behaviour spec: [cv-revision-behavior.md](cv-revision-behavior.md) (gitignored: private)
 - What has been built so far: [BUILD_LOG.md](BUILD_LOG.md)
+- The results, written up: [RESULTS.md](RESULTS.md)
 - One plan file per step: [steps/](steps/)
 
 ## How we work through this
@@ -172,7 +173,7 @@ Migration numbers are set when each step is built. The rule: a **table** for lis
 | 12 | [Render + one-page verifier](steps/12-render-verifier.md) | Measuring instead of estimating | Built (option 2: check only, no PDF download) |
 | 13 | [Learning: rule proposals + few-shot](steps/13-learning.md) | Memory instead of fine-tuning | Not started: put off until there are real review decisions to learn from |
 | 14 | [GitHub profile builder agent](steps/14-profile-builder.md) | Exploration agent, untrusted input, questions without pausing | Built: run migration 017 |
-| 15 | [Cutover + results write-up](steps/15-cutover-writeup.md) | Honest reporting | Not started |
+| 15 | [Cutover + results write-up](steps/15-cutover-writeup.md) | Honest reporting | Write-up done ([RESULTS.md](RESULTS.md)); cutover waits for eval cases |
 
 This order differs from the brief's in one way: **review (step 9) comes before the writer agent and the PDF**, because a change list you can accept or reject is the MVP. Feedback captured from step 9 onwards also builds up data for step 13.
 

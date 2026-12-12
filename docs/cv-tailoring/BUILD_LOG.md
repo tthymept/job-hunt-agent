@@ -991,3 +991,35 @@ Run 3's facts, for you to judge: 5 for Job Hunt AI (the FastAPI service, the sea
 - `README.md` (`GITHUB_TOKEN`)
 
 **Next**: Step 15, cutover + write-up. Its TL;DR comes first, because it deletes code.
+
+
+---
+
+## Step 15: Results write-up (12 Dec 2026)
+
+**Status**: the write-up is done; the cutover waits. No code changed.
+
+**What we did**
+- **[RESULTS.md](RESULTS.md)**: what was built, why one prompt wasn't enough, the pipeline with its agents labelled, every step's result in order (including what lost), the three comparisons (agent vs. retrieval, tools vs. critic, plain vs. LangGraph), measured vs. estimated lines, cost per run, what I learned, and what isn't proven yet.
+- **Main README**: the new tailoring and facts features, the pipeline and its agents in the architecture, `cv_tailor/` in the project tree, the new tables in the prerequisites, the new endpoints, the updated "Use it" steps, two new limitations, and a link to the write-up.
+
+**Changed from the plan** (option A, your choice)
+- **Classic is kept.** The plan retires it only if the eval shows the new pipeline is better, and the eval has no cases yet. RESULTS.md says so instead of claiming a win.
+- **The LangGraph engine is kept**, not deleted: off by default, free when off, and it's the code behind "I've used LangGraph".
+- No learning curve (step 13 was put off).
+
+---
+
+## The whole upgrade, in short (12 Dec 2026)
+
+**From → to**: one button that rewrote bullets one entry at a time (23% of its rewrites broke a hard rule) → a 7-step pipeline: read and measure the CV, read the job, check eligibility, match evidence (agent), plan a short change list, fix failing drafts (agent), check the plan; then my review and a whole-CV final check. Plus facts from my CV and my GitHub (agent), each confirmed by me.
+
+**Built**: steps 1-12 and 14 (step 13 put off), 2 new tables and 8 columns (migrations 009-017), 331 tests, about 4,000 lines in `cv_tailor/`. A run costs 14-16 AI calls and ~23,000 tokens on the free tier, in 17-20 seconds.
+
+**The ideas that held up**
+- **LLM extracts and writes; code checks and decides.** Every check moved from a prompt into code got exact.
+- **Agents only where the number of steps is unknown** (3 places), and **code decides when they're done**.
+- **Read real output every step.** It found more bugs than the tests did.
+- **Measure, and compare honestly**, including the cases where the simple thing was enough (plain Python over LangGraph; the old line guess on my own CV).
+
+**Still to do**: add the eval cases and run the comparison (then retire Classic, or write down why not); build step 13 once there are real reviews to learn from.

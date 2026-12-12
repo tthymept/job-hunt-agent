@@ -1,6 +1,6 @@
 # Step 15: Cutover + results write-up
 
-**Phase:** Wrap-up · **Depends on:** step 14 · **Status:** Not started
+**Phase:** Wrap-up · **Depends on:** step 14 · **Status:** Write-up done (12 Dec 2026): [RESULTS.md](../RESULTS.md) and the main README. **The cutover waits**: the eval cases aren't in, so the Classic flow stays until the eval decides, and the LangGraph engine is kept behind `PIPELINE_ENGINE` (off by default) instead of deleted.
 
 ## Goal
 

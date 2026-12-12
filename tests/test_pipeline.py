@@ -466,6 +466,14 @@ def test_a_run_remembers_its_engine(monkeypatch):
     assert client.post("/api/tracker/3/tailor-run", json={}).json()["run"]["engine"] == "langgraph"
 
 
+def test_langgraph_without_its_migration_says_so(monkeypatch):
+    def missing_column(name):
+        raise RuntimeError("column user_job_tracking.tailor_checkpoint does not exist")
+    monkeypatch.setattr(api.supabase, "table", missing_column)
+    with pytest.raises(RuntimeError, match="016_tailor_checkpoint"):
+        api.checkpoint_saver(1, 3).save(None)
+
+
 def langgraph_run(monkeypatch, plan):
     db = fake_db(monkeypatch)
     saved = []

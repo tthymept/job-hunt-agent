@@ -2071,8 +2071,14 @@ def checkpoint_saver(uid: int, tracking_id: int):
         return rows[0].get("tailor_checkpoint") if rows else None
 
     def save(row: dict | None) -> None:
-        supabase.table("user_job_tracking").update({"tailor_checkpoint": row}).eq(
-            "tracking_id", tracking_id).eq("user_id", uid).execute()
+        try:
+            supabase.table("user_job_tracking").update({"tailor_checkpoint": row}).eq(
+                "tracking_id", tracking_id).eq("user_id", uid).execute()
+        except Exception as e:
+            if "tailor_checkpoint" in str(e):
+                raise RuntimeError("The LangGraph engine needs migrations/016_tailor_checkpoint.sql: run it in "
+                                   "Supabase, or choose Plain Python") from e
+            raise
     return RowSaver(load, save)
 
 
