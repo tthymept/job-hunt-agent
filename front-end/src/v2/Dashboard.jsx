@@ -22,6 +22,9 @@ const COLUMNS = [
   { key: 'upload', label: 'My Uploads' },
 ]
 
+// A cell with nothing in it. Phone cards leave these out; the desktop table shows the dash.
+const blank = value => !value || value === '—'
+
 // The stage tiles above the table. Each one counts the jobs in its statuses and,
 // when clicked, filters the table to them. `tone` picks the dot colour.
 const STAGES = [
@@ -641,8 +644,16 @@ export default function Dashboard({ jobs, hiddenJobCount, tabs, activeTab, tabCo
             </select>
             {filtering && <button className="btn quiet" onClick={clearFilters}>Clear</button>}
             <div className="popwrap">
-              <button className="btn" aria-expanded={showColumns} onClick={() => setShowColumns(s => !s)}>
-                <Icon name="columns" size={15} /> Columns{hiddenCount ? ` (${hiddenCount} hidden)` : ''}
+              {/* Phones show just the icon, with the hidden count as a small badge */}
+              <button
+                className="btn columns-btn"
+                aria-expanded={showColumns}
+                aria-label={`Columns${hiddenCount ? `, ${hiddenCount} hidden` : ''}`}
+                onClick={() => setShowColumns(s => !s)}
+              >
+                <Icon name="columns" size={15} />
+                <span className="btn-label">Columns{hiddenCount ? ` (${hiddenCount} hidden)` : ''}</span>
+                {hiddenCount > 0 && <span className="btn-badge" aria-hidden="true">{hiddenCount}</span>}
               </button>
               {showColumns && (
                 <>
@@ -736,22 +747,22 @@ export default function Dashboard({ jobs, hiddenJobCount, tabs, activeTab, tabCo
                       </button>
                     </td>
                   )}
-                  {isShown('location') && <td data-label="Location" className="clip" title={j.loc}>{j.loc}</td>}
-                  {isShown('duration') && <td data-label="Duration" className="clip" title={j.dur}>{j.dur}</td>}
-                  {isShown('minDuration') && <td data-label="Min. duration">{j.min}</td>}
-                  {isShown('deadline') && <td data-label="Deadline" className="num"><DeadlineCell job={j} /></td>}
+                  {isShown('location') && <td data-label="Location" className={`clip c-loc${blank(j.loc) ? ' is-empty' : ''}`} title={j.loc}>{j.loc}</td>}
+                  {isShown('duration') && <td data-label="Duration" className={`clip${blank(j.dur) ? ' is-empty' : ''}`} title={j.dur}>{j.dur}</td>}
+                  {isShown('minDuration') && <td data-label="Min. duration" className={blank(j.min) ? 'is-empty' : undefined}>{j.min}</td>}
+                  {isShown('deadline') && <td data-label="Deadline" className={`num${blank(j.dl) ? ' is-empty' : ''}`}><DeadlineCell job={j} /></td>}
                   {isShown('submitted') && (
-                    <td data-label="Submitted" className="num">{j.submittedAt ? formatDay(new Date(j.submittedAt)) : '—'}</td>
+                    <td data-label="Submitted" className={`num${j.submittedAt ? '' : ' is-empty'}`}>{j.submittedAt ? formatDay(new Date(j.submittedAt)) : '—'}</td>
                   )}
                   {isShown('apply') && (
-                    <td data-label="Apply">
+                    <td data-label="Apply" className={j.applyLink ? undefined : 'is-empty'}>
                       {j.applyLink
                         ? <a className="textlink" href={j.applyLink} target="_blank" rel="noreferrer">Open <Icon name="external" size={13} /></a>
                         : '—'}
                     </td>
                   )}
                   {isShown('upload') && (
-                    <td data-label="My uploads"><UploadCell job={j} onUploadCv={onUploadCv} onDeleteCv={onDeleteCv} /></td>
+                    <td data-label="My uploads" className="c-upload"><UploadCell job={j} onUploadCv={onUploadCv} onDeleteCv={onDeleteCv} /></td>
                   )}
                   <td className="c-open">
                     <button className="iconbtn" aria-label="Show details" title="Show details" onClick={() => onOpenDrawer(j)}>

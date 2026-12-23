@@ -14,6 +14,9 @@ function getPageNumbers(current, total) {
   return pages
 }
 
+// A cell with nothing in it. Phone cards leave these out; the desktop table shows the dash.
+const blank = value => !value || value === '—'
+
 const POSTED_DATE_OPTIONS = [
   { value: 'today', label: 'Today' },
   { value: '3days', label: '3 days' },
@@ -148,10 +151,10 @@ export default function Explore({ jobs, onAdd, page, pageSize, total, onPageChan
                       <span className="job-co">{j.co}</span>
                     </button>
                   </td>
-                  <td data-label="Location" className="clip" title={j.loc}>{j.loc}</td>
-                  <td data-label="Duration" className="clip" title={j.dur}>{j.dur}</td>
-                  <td data-label="Min. duration">{j.min}</td>
-                  <td data-label="Deadline" className="num">{prettyDay(j.dl)}</td>
+                  <td data-label="Location" className={`clip c-loc${blank(j.loc) ? ' is-empty' : ''}`} title={j.loc}>{j.loc}</td>
+                  <td data-label="Duration" className={`clip${blank(j.dur) ? ' is-empty' : ''}`} title={j.dur}>{j.dur}</td>
+                  <td data-label="Min. duration" className={blank(j.min) ? 'is-empty' : undefined}>{j.min}</td>
+                  <td data-label="Deadline" className={`num${blank(j.dl) ? ' is-empty' : ''}`}>{prettyDay(j.dl)}</td>
                   <td data-label="Apply">
                     <a className="textlink" href={j.applyLink} target="_blank" rel="noreferrer">Open <Icon name="external" size={13} /></a>
                   </td>
